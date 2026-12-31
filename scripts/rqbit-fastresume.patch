@@ -1,0 +1,119 @@
+--- a/crates/librqbit/src/bitv_factory.rs
++++ b/crates/librqbit/src/bitv_factory.rs
+@@ -3,6 +3,15 @@
+ #[async_trait::async_trait]
+ pub trait BitVFactory: Send + Sync {
+     async fn load(&self, id: TorrentIdOrHash) -> anyhow::Result<Option<Box<dyn BitV>>>;
++    async fn load_for_storage(
++        &self,
++        id: TorrentIdOrHash,
++        _storage: &dyn crate::storage::TorrentStorage,
++        _expected_len: usize,
++    ) -> anyhow::Result<Option<Box<dyn BitV>>> {
++        self.load(id).await
++    }
++
+     async fn clear(&self, id: TorrentIdOrHash) -> anyhow::Result<()>;
+     async fn store_initial_check(
+         &self,
+--- a/crates/librqbit/src/session_persistence/json.rs
++++ b/crates/librqbit/src/session_persistence/json.rs
+@@ -204,6 +204,25 @@
+         }
+     }
+ 
++    async fn load_for_storage(
++        &self,
++        id: TorrentIdOrHash,
++        storage: &dyn crate::storage::TorrentStorage,
++        expected_len: usize,
++    ) -> anyhow::Result<Option<Box<dyn BitV>>> {
++        let hash = self.to_hash(id).await?;
++        let checkpoint = self.bitv_filename(&hash);
++        let reusable = self.spawner.block_in_place_with_semaphore(|| {
++            let Ok(meta) = std::fs::metadata(checkpoint) else { return false };
++            meta.len() == expected_len as u64
++                && meta.modified().is_ok_and(|time| storage.unchanged_since(time))
++        }).await;
++        if !reusable {
++            return Ok(None);
++        }
++        self.load(id).await
++    }
++
+     async fn clear(&self, id: TorrentIdOrHash) -> anyhow::Result<()> {
+         let h = self.to_hash(id).await?;
+         let filename = self.bitv_filename(&h);
+--- a/crates/librqbit/src/storage/mod.rs
++++ b/crates/librqbit/src/storage/mod.rs
+@@ -130,6 +130,9 @@
+ }
+ 
+ pub trait TorrentStorage: Send + Sync {
++    /// Allow a persisted piece map only when the backing files can be checked.
++    fn unchanged_since(&self, _checkpoint: std::time::SystemTime) -> bool { false }
++
+     // Create/open files etc.
+     fn init(
+         &mut self,
+@@ -183,6 +186,10 @@
+ }
+ 
+ impl<U: TorrentStorage + ?Sized> TorrentStorage for Box<U> {
++    fn unchanged_since(&self, checkpoint: std::time::SystemTime) -> bool {
++        (**self).unchanged_since(checkpoint)
++    }
++
+     fn pread_exact(&self, file_id: usize, offset: u64, buf: &mut [u8]) -> anyhow::Result<()> {
+         (**self).pread_exact(file_id, offset, buf)
+     }
+--- a/crates/librqbit/src/storage/filesystem/fs.rs
++++ b/crates/librqbit/src/storage/filesystem/fs.rs
+@@ -58,6 +58,14 @@
+ }
+ 
+ impl TorrentStorage for FilesystemStorage {
++    fn unchanged_since(&self, checkpoint: std::time::SystemTime) -> bool {
++        // Open descriptors include hidden fragments of files sharing a piece.
++        // Padding and unmaterialized excluded files have no descriptor.
++        self.opened_files.iter().filter_map(|f| f.lock_read().ok()).all(|fd| {
++            fd.metadata().and_then(|m| m.modified()).is_ok_and(|time| time < checkpoint)
++        })
++    }
++
+     fn pread_exact(&self, file_id: usize, offset: u64, buf: &mut [u8]) -> anyhow::Result<()> {
+         self.opened_files
+             .get(file_id)
+@@ -101,7 +109,11 @@
+         f.materialize()?;
+         #[cfg(windows)]
+         f.try_mark_sparse()?;
+-        Ok(f.lock_read()?.set_len(len)?)
++        let fd = f.lock_read()?;
++        if fd.metadata()?.len() != len {
++            fd.set_len(len)?;
++        }
++        Ok(())
+     }
+ 
+     fn take(&self) -> anyhow::Result<Box<dyn TorrentStorage>> {
+--- a/crates/librqbit/src/torrent_state/initializing.rs
++++ b/crates/librqbit/src/torrent_state/initializing.rs
+@@ -154,7 +154,7 @@
+                     })
+                     .enumerate()
+                 {
+-                    if fo.check_piece(piece_id).is_err() {
++                    if !matches!(fo.check_piece(piece_id), Ok(true)) {
+                         return true;
+                     }
+ 
+@@ -202,7 +202,7 @@
+             None
+         } else {
+             bitv_factory
+-                .load(id)
++                .load_for_storage(id, &*self.files, self.metadata.lengths().piece_bitfield_bytes())
+                 .await
+                 .context("error loading have_pieces")?
+         };

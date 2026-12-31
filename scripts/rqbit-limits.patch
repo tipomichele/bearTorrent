@@ -1,0 +1,217 @@
+--- a/crates/librqbit/src/http_api/handlers/configure.rs
++++ b/crates/librqbit/src/http_api/handlers/configure.rs
+@@ -23,6 +23,19 @@
+     Ok(Json(EmptyJsonResponse {}))
+ }
+ 
++pub async fn h_torrent_limits(
++    State(state): State<ApiState>,
++    axum::extract::Path(idx): axum::extract::Path<crate::api::TorrentIdOrHash>,
++    Json(limits): Json<LimitsConfig>,
++) -> Result<impl IntoResponse> {
++    let handle = state.api.mgr_handle(idx)?;
++    handle.shared().ratelimits.set_upload_bps(limits.upload_bps);
++    if let Some(store) = state.api.session().persistence.as_ref() {
++        store.update_metadata(handle.id(), &handle).await?;
++    }
++    Ok(Json(EmptyJsonResponse {}))
++}
++
+ pub async fn h_get_session_ratelimits(State(state): State<ApiState>) -> Result<impl IntoResponse> {
+     let config = state.api.session().ratelimits.get_config();
+     Ok(Json(config))
+--- a/crates/librqbit/src/http_api/handlers/mod.rs
++++ b/crates/librqbit/src/http_api/handlers/mod.rs
+@@ -110,6 +110,7 @@
+     if !state.opts.read_only {
+         api_router = api_router
+             .route("/torrents", post(torrents::h_torrents_post))
++            .route("/torrents/{id}/limits", post(configure::h_torrent_limits))
+             .route(
+                 "/torrents/limits",
+                 post(configure::h_update_session_ratelimits),
+--- a/crates/librqbit/src/limits.rs
++++ b/crates/librqbit/src/limits.rs
+@@ -20,7 +20,7 @@
+ impl Limit {
+     fn new_inner(bps: Option<NonZeroU32>) -> Option<Arc<RateLimiter>> {
+         let bps = bps?;
+-        Some(Arc::new(RateLimiter::direct(Quota::per_second(bps))))
++        Some(Arc::new(RateLimiter::direct(Quota::per_second(bps).allow_burst(bps.max(NonZeroU32::new(16 * 1024).unwrap())))))
+     }
+ 
+     fn new(bps: Option<NonZeroU32>) -> Self {
+--- a/crates/librqbit/src/session.rs
++++ b/crates/librqbit/src/session.rs
+@@ -129,7 +129,7 @@
+     output_folder: PathBuf,
+     peer_opts: PeerConnectionOptions,
+     default_storage_factory: Option<BoxStorageFactory>,
+-    persistence: Option<Arc<dyn SessionPersistenceStore>>,
++    pub(crate) persistence: Option<Arc<dyn SessionPersistenceStore>>,
+     trackers: HashSet<url::Url>,
+ 
+     lsd: Option<LocalServiceDiscovery>,
+@@ -1352,6 +1352,7 @@
+             let peer_opts = self.merge_peer_opts(opts.peer_opts);
+             let metadata = Arc::new(metadata);
+             let minfo = Arc::new(ManagedTorrentShared {
++                ratelimits: Limits::new(opts.ratelimits),
+                 id,
+                 span,
+                 info_hash,
+@@ -1366,7 +1367,6 @@
+                     peer_max_request_window: peer_opts.max_request_window,
+                     allow_overwrite: opts.overwrite,
+                     output_folder,
+-                    ratelimits: opts.ratelimits,
+                     initial_peers: opts.initial_peers.clone().unwrap_or_default(),
+                     peer_limit: opts.peer_limit.or(self.peer_limit),
+                     #[cfg(feature = "disable-upload")]
+--- a/crates/librqbit/src/session_persistence/json.rs
++++ b/crates/librqbit/src/session_persistence/json.rs
+@@ -146,6 +146,7 @@
+             // we don't serialize this here, but to a file instead.
+             torrent_bytes: Default::default(),
+             only_files: torrent.only_files().clone(),
++            ratelimits: torrent.shared().ratelimits.get_config(),
+             is_paused: torrent.is_paused(),
+             output_folder: torrent.shared().options.output_folder.clone(),
+         };
+--- a/crates/librqbit/src/session_persistence/mod.rs
++++ b/crates/librqbit/src/session_persistence/mod.rs
+@@ -29,6 +29,8 @@
+     trackers: HashSet<String>,
+     output_folder: PathBuf,
+     only_files: Option<Vec<usize>>,
++    #[serde(default)]
++    ratelimits: crate::limits::LimitsConfig,
+     is_paused: bool,
+ }
+ 
+@@ -50,6 +52,7 @@
+         };
+ 
+         let opts = AddTorrentOptions {
++            ratelimits: self.ratelimits,
+             paused: self.is_paused,
+             output_folder: Some(
+                 self.output_folder
+--- a/crates/librqbit/src/session_persistence/postgres.rs
++++ b/crates/librqbit/src/session_persistence/postgres.rs
+@@ -40,6 +40,7 @@
+                 only_files: self
+                     .only_files
+                     .map(|v| v.into_iter().map(|v| v as usize).collect()),
++                ratelimits: Default::default(),
+                 is_paused: self.is_paused,
+             },
+         ))
+--- a/crates/librqbit/src/torrent_state/live/mod.rs
++++ b/crates/librqbit/src/torrent_state/live/mod.rs
+@@ -87,7 +87,6 @@
+     Error,
+     chunk_tracker::{ChunkMarkingResult, ChunkTracker, HaveNeededSelected},
+     file_ops::FileOps,
+-    limits::Limits,
+     peer_connection::{
+         PeerConnection, PeerConnectionHandler, PeerConnectionOptions, WriterRequest,
+     },
+@@ -213,7 +212,6 @@
+         tokio::sync::mpsc::UnboundedSender<WriterRequest>,
+         ChunkInfo,
+     )>,
+-    ratelimits: Limits,
+ }
+ 
+ impl TorrentStateLive {
+@@ -263,7 +261,6 @@
+             tokio::sync::mpsc::UnboundedSender<WriterRequest>,
+             ChunkInfo,
+         )>();
+-        let ratelimits = Limits::new(paused.shared.options.ratelimits);
+ 
+         let state = Arc::new(TorrentStateLive {
+             shared: paused.shared.clone(),
+@@ -302,7 +299,6 @@
+                 .map(|_| RwLock::new(()))
+                 .collect(),
+             ratelimit_upload_tx,
+-            ratelimits,
+         });
+ 
+         state.spawn(
+@@ -452,7 +448,7 @@
+                 _ = tx.closed() => {
+                     continue;
+                 }
+-                res = self.ratelimits.prepare_for_upload(NonZeroU32::new(ci.size).unwrap()) => {
++                res = self.shared.ratelimits.prepare_for_upload(NonZeroU32::new(ci.size).unwrap()) => {
+                     res?;
+                 }
+             };
+@@ -1706,7 +1702,7 @@
+ 
+                 aframe!(self.wait_for_request_slot()).await;
+ 
+-                self.state
++                self.state.shared
+                     .ratelimits
+                     .prepare_for_download(NonZeroU32::new(request.length).unwrap())
+                     .await?;
+--- a/crates/librqbit/src/torrent_state/mod.rs
++++ b/crates/librqbit/src/torrent_state/mod.rs
+@@ -40,7 +40,7 @@
+ use crate::Session;
+ use crate::chunk_tracker::ChunkTracker;
+ use crate::file_info::FileInfo;
+-use crate::limits::LimitsConfig;
++use crate::limits::Limits;
+ use crate::session::TorrentId;
+ use crate::spawn_utils::BlockingSpawner;
+ use crate::storage::BoxStorageFactory;
+@@ -115,7 +115,6 @@
+     pub peer_max_request_window: Option<usize>,
+     pub allow_overwrite: bool,
+     pub output_folder: PathBuf,
+-    pub ratelimits: LimitsConfig,
+     pub initial_peers: Vec<SocketAddr>,
+     pub peer_limit: Option<usize>,
+     #[cfg(feature = "disable-upload")]
+@@ -180,6 +179,7 @@
+ // ManagedTorrent contains the current torrent state, which in turn needs access to a bunch
+ // of stuff, but it shouldn't access the state.
+ pub struct ManagedTorrentShared {
++    pub(crate) ratelimits: Limits,
+     pub id: TorrentId,
+     pub info_hash: Id20,
+     pub(crate) spawner: BlockingSpawner,
+@@ -504,6 +504,7 @@
+     pub fn stats(&self) -> TorrentStats {
+         use stats::TorrentStatsState as S;
+         let mut resp = TorrentStats {
++            upload_limit_bps: self.shared.ratelimits.get_upload_bps(),
+             total_bytes: self
+                 .metadata
+                 .load()
+--- a/crates/librqbit/src/torrent_state/stats.rs
++++ b/crates/librqbit/src/torrent_state/stats.rs
+@@ -70,6 +70,7 @@
+ 
+ #[derive(Serialize, Debug)]
+ pub struct TorrentStats {
++    pub upload_limit_bps: Option<std::num::NonZeroU32>,
+     // Flattens into `{ "state": "initializing", "paused": <bool> }` etc., so
+     // `state` stays a plain string on the wire and `paused` only appears for
+     // the `initializing` variant.
+--- a/crates/rqbit/src/main.rs
++++ b/crates/rqbit/src/main.rs
+@@ -727,7 +727,7 @@
+             ServerSubcommand::Start(start_opts) => {
+                 // If the listen port wasn't set, default to 4240
+                 if let Some(l) = sopts.listen.as_mut()
+-                    && l.listen_addr.port() == 0
++                    && opts.listen_port.is_none()
+                 {
+                     l.listen_addr.set_port(4240);
+                 }

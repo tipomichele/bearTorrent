@@ -1,0 +1,102 @@
+import SwiftUI
+
+extension Transfer {
+    var title: String { name ?? infoHash }
+    var status: (name: String, icon: String, color: Color) {
+        switch stats.state {
+        case "error": return ("Ошибка", "exclamationmark.triangle", .red)
+        case "paused": return ("На паузе", "pause.fill", .orange)
+        case "initializing": return ("Проверка файлов", "magnifyingglass", .secondary)
+        default:
+            return stats.finished ? ("Раздача", "arrow.up", .teal) : ("Загрузка", "arrow.down", .blue)
+        }
+    }
+
+    static func bytes(_ value: Int64) -> String {
+        if value == 0 { return "0 Б" }
+        return value.formatted(.byteCount(style: .file, spellsOutZero: false).locale(Locale(identifier: "ru_RU")))
+    }
+
+    static func speed(_ mib: Double) -> String { bytes(Int64(mib * 1_048_576)) + "/с" }
+}
+
+enum TransferFilter: String, CaseIterable {
+    case all = "Все раздачи"
+    case downloading = "Загружаются"
+    case seeding = "Раздаются"
+    case paused = "На паузе"
+    case checking = "Проверяются"
+    case failed = "С ошибкой"
+
+    var icon: String {
+        switch self {
+        case .all: return "tray.full"
+        case .downloading: return "arrow.down.circle"
+        case .seeding: return "arrow.up.circle"
+        case .paused: return "pause.circle"
+        case .checking: return "magnifyingglass"
+        case .failed: return "exclamationmark.triangle"
+        }
+    }
+
+    func includes(_ transfer: Transfer) -> Bool {
+        switch self {
+        case .all: return true
+        case .downloading: return transfer.stats.state == "live" && !transfer.stats.finished
+        case .seeding: return transfer.stats.state == "live" && transfer.stats.finished
+        case .paused: return transfer.stats.state == "paused"
+        case .checking: return transfer.stats.state == "initializing"
+        case .failed: return transfer.stats.state == "error"
+        }
+    }
+}
+
+extension Transfer {
+    var downloadRate: Double { stats.live?.downloadSpeed.mbps ?? 0 }
+    var uploadRate: Double { stats.live?.uploadSpeed.mbps ?? 0 }
+    var statusName: String { status.name }
+}
+
+struct TransferTable: View {
+    @ObservedObject var library: Library
+    let rows: [Transfer]
+    let compact: Bool
+
+    var body: some View {
+        Table(rows, selection: $library.selectedHash, sortOrder: $library.sortOrder) {
+            TableColumn("Название", value: \.title) { transfer in
+                Text(transfer.title).fontWeight(.medium).lineLimit(1)
+                    .truncationMode(.middle).help(transfer.title)
+            }.width(min: 130, ideal: 250)
+            TableColumn("Размер", value: \.stats.totalBytes) { transfer in
+                Text(Transfer.bytes(transfer.stats.totalBytes)).monospacedDigit()
+            }.width(min: 60, ideal: 76)
+            TableColumn("Прогресс", value: \.stats.fraction) { transfer in
+                HStack(spacing: 5) {
+                    ProgressView(value: transfer.stats.fraction)
+                        .progressViewStyle(.linear).controlSize(.small)
+                        .tint(transfer.id == library.selectedHash ? .primary : transfer.status.color)
+                        .accessibilityHidden(true)
+                    Text(transfer.stats.fraction, format: .percent.precision(.fractionLength(0...1)))
+                        .font(.caption).monospacedDigit().fixedSize()
+                }
+            }.width(min: 78, ideal: 96)
+            TableColumn("Статус", value: \.statusName) { transfer in
+                HStack(spacing: 5) {
+                    Image(systemName: transfer.status.icon)
+                        .foregroundStyle(transfer.id == library.selectedHash ? Color.primary : transfer.status.color)
+                    if !compact { Text(transfer.status.name).lineLimit(1) }
+                }
+                .accessibilityElement(children: .ignore).accessibilityLabel(transfer.status.name)
+                .help(transfer.status.name)
+            }.width(min: compact ? 48 : 100, ideal: compact ? 50 : 125, max: compact ? 54 : 150)
+            TableColumn("Приём", value: \.downloadRate) { transfer in
+                Text(Transfer.speed(transfer.downloadRate)).monospacedDigit()
+            }.width(min: 62, ideal: 78)
+            TableColumn("Отдача", value: \.uploadRate) { transfer in
+                Text(Transfer.speed(transfer.uploadRate)).monospacedDigit()
+            }.width(min: 62, ideal: 78)
+        }
+        .tableStyle(.inset(alternatesRowBackgrounds: false))
+    }
+}

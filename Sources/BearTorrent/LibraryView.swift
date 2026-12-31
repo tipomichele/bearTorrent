@@ -1,0 +1,146 @@
+import SwiftUI
+
+struct LibraryView: View {
+    @ObservedObject var library: Library
+
+    var body: some View {
+        GeometryReader { geometry in
+            let showsSidebar = geometry.size.width >= 1130
+            HStack(spacing: 0) {
+                if showsSidebar {
+                    sidebar.frame(width: 176)
+                    Divider()
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    header(showsSidebar: showsSidebar)
+                    Divider()
+                    transferList(compact: geometry.size.width - (showsSidebar ? 177 : 0)
+                                 - (library.selected == nil ? 0 : 273) < 680)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                if let selected = library.selected {
+                    Divider()
+                    TransferInspector(library: library, transfer: selected)
+                        .frame(width: 272)
+                        .background(.bar)
+                }
+            }
+        }
+        .frame(minWidth: 880, minHeight: 380)
+        .safeAreaInset(edge: .bottom, spacing: 0) { statusBar }
+        .toolbar {
+            ToolbarItemGroup {
+                openButton.keyboardShortcut("o")
+                playbackButton
+                Button("Удалить раздачу…", systemImage: "trash") {
+                    if let transfer = library.selected { library.confirmRemoval(of: transfer) }
+                }.disabled(!canAct).help("Удалить выбранную раздачу…")
+            }
+        }
+        .searchable(text: $library.search, placement: .toolbar, prompt: "Поиск по названию")
+        .dropDestination(for: URL.self) { urls, _ in library.enqueue(urls) }
+        .sheet(item: $library.fileSelection, onDismiss: library.nextFile) { selection in
+            FileSelectionView(selection: selection, cancel: { library.fileSelection = nil },
+                              save: { library.save(selection) })
+        }
+        .task { await library.monitor() }
+        .alert("Не удалось выполнить действие", isPresented: Binding(
+            get: { library.actionError != nil }, set: { if !$0 { library.actionError = nil; library.nextFile() } }
+        )) { Button("OK") {} } message: { Text(library.actionError ?? "") }
+    }
+
+    private var canAct: Bool {
+        guard let selected = library.selected else { return false }
+        return library.ready && !library.busyTransfers.contains(selected.infoHash)
+    }
+
+    private var playbackButton: some View {
+        let state = library.selected?.stats.state
+        let paused = state == "paused"
+        let title = paused ? "Продолжить раздачу" : "Приостановить раздачу"
+        return Button(title, systemImage: paused ? "play.fill" : "pause.fill") {
+            guard let selected = library.selected else { return }
+            switch selected.stats.state {
+            case "live": library.perform(.pause, on: selected)
+            case "paused": library.perform(.resume, on: selected)
+            default: break
+            }
+        }
+        .disabled(!canAct || (state != "live" && !paused))
+        .help(title)
+    }
+
+    private var openButton: some View {
+        Button(action: library.selectTorrent) { Label("Открыть .torrent…", systemImage: "plus") }
+            .disabled(!library.ready || library.adding).help("Добавить файлы .torrent (⌘O)")
+    }
+
+    private var sidebar: some View {
+        List(selection: Binding<TransferFilter?>(get: { library.filter }, set: { if let filter = $0 { library.filter = filter } })) {
+            Section("Состояние") {
+                ForEach(TransferFilter.allCases, id: \.self) { filter in
+                    Label(filter.rawValue, systemImage: filter.icon)
+                        .badge(library.transfers.filter(filter.includes).count)
+                        .tag(filter)
+                }
+            }
+        }.listStyle(.sidebar)
+    }
+
+    private func header(showsSidebar: Bool) -> some View {
+        HStack {
+            Text(showsSidebar ? library.filter.rawValue : "Раздачи").font(.title2.bold())
+            Spacer()
+            if !showsSidebar {
+                Picker("Состояние", selection: $library.filter) {
+                    ForEach(TransferFilter.allCases, id: \.self) { filter in
+                        Text(filter.rawValue).tag(filter)
+                    }
+                }.labelsHidden().fixedSize()
+            }
+        }.padding(.horizontal, 16).frame(height: 44)
+    }
+
+    private func transferList(compact: Bool) -> some View {
+        let rows = library.visibleTransfers
+        return TransferTable(library: library, rows: rows, compact: compact)
+            .overlay {
+                if library.transfers.isEmpty {
+                    ContentUnavailableView {
+                        Label(library.ready ? "Пока нет раздач" : (library.connectionError == nil ? "Запуск движка" : "Движок недоступен"), systemImage: "tray")
+                    } description: {
+                        if library.ready { Text("Перетащите сюда файл .torrent.") }
+                    } actions: {
+                        if library.ready { openButton }
+                    }
+                } else if rows.isEmpty {
+                    ContentUnavailableView {
+                        Label("Нет подходящих раздач", systemImage: "magnifyingglass")
+                    } actions: {
+                        Button("Сбросить фильтры") {
+                            library.search = ""
+                            library.filter = .all
+                        }
+                    }
+                }
+            }
+    }
+
+    private var statusBar: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 16) {
+                if let error = library.connectionError {
+                    Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                } else {
+                    Text("Раздач: \(library.transfers.count)")
+                }
+                Spacer()
+                Label(Transfer.speed(library.transfers.reduce(0) { $0 + $1.downloadRate }), systemImage: "arrow.down")
+                    .accessibilityLabel("Общая скорость скачивания")
+                Label(Transfer.speed(library.transfers.reduce(0) { $0 + $1.uploadRate }), systemImage: "arrow.up")
+                    .accessibilityLabel("Общая скорость отдачи")
+            }.font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                .padding(.horizontal, 16).padding(.vertical, 7)
+        }.background(.bar)
+    }
+}

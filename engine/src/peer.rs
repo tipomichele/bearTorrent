@@ -217,6 +217,7 @@ mod tests {
             files: vec![],
             total: data.len() as u64,
             trackers: vec![],
+            private: false,
         }
     }
 

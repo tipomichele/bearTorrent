@@ -357,6 +357,7 @@ mod tests {
                 })
                 .collect(),
             trackers: Vec::new(),
+            private: false,
         }
     }
 

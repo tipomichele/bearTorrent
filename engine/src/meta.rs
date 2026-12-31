@@ -20,6 +20,7 @@ pub struct Meta {
     pub files: Vec<File>,
     pub total: u64,
     pub trackers: Vec<String>,
+    pub private: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -325,6 +326,11 @@ pub fn parse(data: &[u8]) -> io::Result<Meta> {
         files,
         total,
         trackers: trackers(root)?,
+        private: match info.get(b"private".as_slice()) {
+            None | Some(Value::Integer(0)) => false,
+            Some(Value::Integer(1)) => true,
+            _ => return Err(invalid("invalid private flag")),
+        },
     })
 }
 

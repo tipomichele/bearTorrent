@@ -41,7 +41,11 @@ const uint8_t *bear_info_hash(const BearMeta *meta);
 const uint8_t *bear_name(const BearMeta *meta, size_t *len);
 size_t bear_tracker_count(const BearMeta *meta);
 // Returns an owned URL for the platform HTTP client. NULL for unsupported trackers.
-char *bear_announce(const BearMeta *meta, size_t index, const uint8_t *peer_id);
+typedef struct BearAnnounce {
+    uint64_t downloaded, uploaded, left;
+    uint16_t port;
+} BearAnnounce;
+char *bear_announce(const BearMeta *meta, size_t index, const uint8_t *peer_id, BearAnnounce stats);
 void bear_url_free(char *url);
 // Writes at most capacity IPv4 addresses. Each entry is a NUL-terminated IP:port.
 typedef struct BearAddress { char text[22]; } BearAddress;

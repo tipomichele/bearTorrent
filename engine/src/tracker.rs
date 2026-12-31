@@ -5,8 +5,17 @@ use std::{
     net::{Ipv4Addr, SocketAddr},
 };
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Announce {
+    pub downloaded: u64,
+    pub uploaded: u64,
+    pub left: u64,
+    pub port: u16,
+}
+
 /// The host supplies the HTTP transport, including TLS and redirect policy.
-pub fn announce(meta: &Meta, tracker: &str, peer_id: &[u8; 20]) -> Option<String> {
+pub fn announce(meta: &Meta, tracker: &str, peer_id: &[u8; 20], stats: Announce) -> Option<String> {
     if !(tracker.starts_with("http://") || tracker.starts_with("https://")) || tracker.contains('#')
     {
         return None;
@@ -21,17 +30,16 @@ pub fn announce(meta: &Meta, tracker: &str, peer_id: &[u8; 20]) -> Option<String
     for byte in peer_id {
         write!(url, "%{byte:02X}").unwrap();
     }
-    // An outbound-only downloader has no listening port.
     write!(
         url,
-        "&port=0&uploaded=0&downloaded=0&left={}&compact=1&numwant=40",
-        meta.total
+        "&port={}&uploaded={}&downloaded={}&left={}&compact=1&numwant=40",
+        stats.port, stats.uploaded, stats.downloaded, stats.left
     )
     .unwrap();
     Some(url)
 }
 
-fn compact_peers(bytes: &[u8]) -> io::Result<Vec<SocketAddr>> {
+pub(crate) fn compact_peers(bytes: &[u8]) -> io::Result<Vec<SocketAddr>> {
     if bytes.len() % 6 != 0 {
         return Err(io::ErrorKind::InvalidData.into());
     }
@@ -92,8 +100,9 @@ mod tests {
             files: vec![],
             total: 9,
             trackers: vec![],
+            private: false,
         };
-        let url = announce(&meta, "https://example.org/a?key=1", &[0; 20]).unwrap();
+        let url = announce(&meta, "https://example.org/a?key=1", &[0; 20], Announce { port: 6881, uploaded: 10, downloaded: 2, left: 9 }).unwrap();
         assert!(url.starts_with("https://example.org/a?key=1&info_hash=%FF%FF"));
         assert!(url.contains("&peer_id=%00%00"));
         assert!(url.contains("&left=9&compact=1"));

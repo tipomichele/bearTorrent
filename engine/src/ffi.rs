@@ -184,6 +184,7 @@ unsafe extern "C" fn bear_announce(
     meta: *const Meta,
     index: usize,
     peer_id: *const u8,
+    stats: crate::tracker::Announce,
 ) -> *mut c_char {
     let Some(meta) = meta.as_ref() else {
         return ptr::null_mut();
@@ -195,7 +196,7 @@ unsafe extern "C" fn bear_announce(
         return ptr::null_mut();
     }
     let id = slice::from_raw_parts(peer_id, 20).try_into().unwrap();
-    crate::tracker::announce(meta, tracker, id)
+    crate::tracker::announce(meta, tracker, id, stats)
         .and_then(|url| CString::new(url).ok())
         .map_or(ptr::null_mut(), CString::into_raw)
 }

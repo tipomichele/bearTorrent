@@ -6,3 +6,4 @@ pub mod peer;
 mod sha1;
 pub mod storage;
 pub mod tracker;
+pub mod dht;

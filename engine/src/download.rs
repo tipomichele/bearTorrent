@@ -1,5 +1,10 @@
 use crate::{meta::Meta, peer::Peer, storage::Storage};
-use std::{collections::VecDeque, io, net::SocketAddr, path::Path};
+use std::{
+    collections::VecDeque,
+    io,
+    net::{SocketAddr, TcpListener},
+    path::{Path, PathBuf},
+};
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -7,6 +12,7 @@ pub struct Progress {
     pub verified: u64,
     pub total: u64,
     pub received: u64,
+    pub checked: u64,
 }
 
 pub struct Download {
@@ -15,6 +21,9 @@ pub struct Download {
     pending: VecDeque<(usize, u64)>,
     progress: Progress,
     peer: Option<Peer>,
+    listener: Option<TcpListener>,
+    root: PathBuf,
+    selected: Vec<usize>,
 }
 
 impl Download {
@@ -74,9 +83,36 @@ impl Download {
                 verified: 0,
                 total,
                 received: 0,
+                checked: 0,
             },
             peer: None,
+            listener: None,
+            root: root.to_owned(),
+            selected: selected.to_vec(),
         })
+    }
+
+    pub fn listen(&mut self) -> io::Result<u16> {
+        if self.listener.is_none() {
+            self.listener = Some(TcpListener::bind("0.0.0.0:0")?);
+        }
+        Ok(self.listener.as_ref().unwrap().local_addr()?.port())
+    }
+
+    pub fn seed(&mut self, peer_id: [u8; 20], limit: u64) -> io::Result<crate::upload::Seeder> {
+        if !self.pending.is_empty() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let listener = self.listener.take().ok_or(io::ErrorKind::NotConnected)?;
+        self.disconnect();
+        crate::upload::Seeder::start_verified(
+            listener,
+            &self.meta,
+            &self.root,
+            &self.selected,
+            peer_id,
+            limit,
+        )
     }
 
     pub fn progress(&self) -> Progress {
@@ -129,6 +165,8 @@ impl Download {
         }
         self.pending.pop_front();
         self.progress.verified += bytes;
+        let length = u64::from(self.meta.piece_length);
+        self.progress.checked += (self.meta.total - index as u64 * length).min(length);
         Ok(self.progress)
     }
 }

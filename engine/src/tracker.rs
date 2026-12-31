@@ -102,7 +102,18 @@ mod tests {
             trackers: vec![],
             private: false,
         };
-        let url = announce(&meta, "https://example.org/a?key=1", &[0; 20], Announce { port: 6881, uploaded: 10, downloaded: 2, left: 9 }).unwrap();
+        let url = announce(
+            &meta,
+            "https://example.org/a?key=1",
+            &[0; 20],
+            Announce {
+                port: 6881,
+                uploaded: 10,
+                downloaded: 2,
+                left: 9,
+            },
+        )
+        .unwrap();
         assert!(url.starts_with("https://example.org/a?key=1&info_hash=%FF%FF"));
         assert!(url.contains("&peer_id=%00%00"));
         assert!(url.contains("&left=9&compact=1"));

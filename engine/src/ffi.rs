@@ -2,10 +2,12 @@
 use crate::{
     download::{Download, Progress},
     meta::{self, Meta},
+    upload::Seeder,
 };
 use std::{
     ffi::{c_char, CStr, CString},
     io,
+    net::{SocketAddr, ToSocketAddrs},
     path::Path,
     ptr, slice,
 };
@@ -226,6 +228,13 @@ unsafe extern "C" fn bear_peers(
     let Ok(peers) = crate::tracker::peers(slice::from_raw_parts(data, len)) else {
         return 0;
     };
+    write_addresses(&peers, out, capacity)
+}
+
+unsafe fn write_addresses(peers: &[SocketAddr], out: *mut BearAddress, capacity: usize) -> usize {
+    if out.is_null() {
+        return 0;
+    }
     for (index, peer) in peers.iter().take(capacity).enumerate() {
         let mut address = BearAddress { text: [0; 22] };
         for (dst, byte) in address.text.iter_mut().zip(peer.to_string().bytes()) {
@@ -234,4 +243,113 @@ unsafe extern "C" fn bear_peers(
         out.add(index).write(address);
     }
     peers.len().min(capacity)
+}
+
+#[no_mangle]
+unsafe extern "C" fn bear_total(meta: *const Meta) -> u64 {
+    meta.as_ref().map_or(0, |m| m.total)
+}
+
+#[no_mangle]
+unsafe extern "C" fn bear_listen(download: *mut Download) -> u16 {
+    download.as_mut().and_then(|d| d.listen().ok()).unwrap_or(0)
+}
+
+#[no_mangle]
+unsafe extern "C" fn bear_seed(
+    download: *mut Download,
+    peer_id: *const u8,
+    limit: u64,
+) -> *mut Seeder {
+    let Some(download) = download.as_mut() else {
+        return ptr::null_mut();
+    };
+    if peer_id.is_null() {
+        return ptr::null_mut();
+    }
+    let id = slice::from_raw_parts(peer_id, 20).try_into().unwrap();
+    download
+        .seed(id, limit)
+        .map_or(ptr::null_mut(), |s| Box::into_raw(Box::new(s)))
+}
+
+#[no_mangle]
+unsafe extern "C" fn bear_seed_free(seed: *mut Seeder) {
+    if !seed.is_null() {
+        drop(Box::from_raw(seed));
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn bear_seed_limit(seed: *mut Seeder, limit: u64) {
+    if let Some(seed) = seed.as_ref() {
+        seed.set_limit(limit);
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn bear_seed_uploaded(seed: *const Seeder) -> u64 {
+    seed.as_ref().map_or(0, Seeder::uploaded)
+}
+
+#[no_mangle]
+unsafe extern "C" fn bear_seed_peers(seed: *const Seeder) -> usize {
+    seed.as_ref().map_or(0, Seeder::peers)
+}
+
+#[no_mangle]
+unsafe extern "C" fn bear_udp(
+    meta: *const Meta,
+    index: usize,
+    peer_id: *const u8,
+    stats: crate::tracker::Announce,
+    out: *mut BearAddress,
+    capacity: usize,
+) -> usize {
+    let Some(meta) = meta.as_ref() else { return 0 };
+    let Some(url) = meta.trackers.get(index) else {
+        return 0;
+    };
+    if peer_id.is_null() || !url.starts_with("udp://") {
+        return 0;
+    }
+    let id = slice::from_raw_parts(peer_id, 20).try_into().unwrap();
+    let Ok(peers) = crate::udp::announce(
+        url,
+        meta.info_hash,
+        id,
+        stats.port,
+        stats.downloaded,
+        stats.uploaded,
+        stats.left,
+    ) else {
+        return 0;
+    };
+    write_addresses(&peers, out, capacity)
+}
+
+#[no_mangle]
+unsafe extern "C" fn bear_dht(
+    meta: *const Meta,
+    node_id: *const u8,
+    out: *mut BearAddress,
+    capacity: usize,
+) -> usize {
+    let Some(meta) = meta.as_ref() else { return 0 };
+    if meta.private || node_id.is_null() {
+        return 0;
+    }
+    let id = slice::from_raw_parts(node_id, 20).try_into().unwrap();
+    let bootstrap: Vec<_> = [
+        "router.bittorrent.com:6881",
+        "router.utorrent.com:6881",
+        "dht.transmissionbt.com:6881",
+    ]
+    .iter()
+    .filter_map(|s| s.to_socket_addrs().ok()?.find(SocketAddr::is_ipv4))
+    .collect();
+    let Ok(peers) = crate::dht::discover(meta.info_hash, id, &bootstrap) else {
+        return 0;
+    };
+    write_addresses(&peers, out, capacity)
 }

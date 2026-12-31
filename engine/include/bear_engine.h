@@ -1,0 +1,66 @@
+#ifndef BEAR_ENGINE_H
+#define BEAR_ENGINE_H
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct BearMeta BearMeta;
+typedef struct BearDownload BearDownload;
+
+typedef struct BearFile {
+    const uint8_t *path;
+    size_t path_len;
+    uint64_t length;
+    bool padding;
+} BearFile;
+
+typedef struct BearProgress {
+    uint64_t verified;
+    uint64_t total;
+} BearProgress;
+
+enum {
+    BEAR_OK = 0,
+    BEAR_INVALID = 1,
+    BEAR_IO = 2,
+    BEAR_NEED_PEER = 3,
+    BEAR_UNAVAILABLE = 4,
+    BEAR_NETWORK = 5
+};
+
+// Each handle belongs to one caller. Serialize access, including destruction.
+// Inputs are borrowed only for the duration of a call. NULL signals failure.
+BearMeta *bear_parse(const uint8_t *data, size_t len);
+void bear_meta_free(BearMeta *meta);
+// Borrowed UTF-8 metadata. The hash contains exactly 20 bytes.
+const uint8_t *bear_info_hash(const BearMeta *meta);
+const uint8_t *bear_name(const BearMeta *meta, size_t *len);
+size_t bear_tracker_count(const BearMeta *meta);
+// Returns an owned URL for the platform HTTP client. NULL for unsupported trackers.
+char *bear_announce(const BearMeta *meta, size_t index, const uint8_t *peer_id);
+void bear_url_free(char *url);
+// Writes at most capacity IPv4 addresses. Each entry is a NUL-terminated IP:port.
+typedef struct BearAddress { char text[22]; } BearAddress;
+size_t bear_peers(const uint8_t *data, size_t len, BearAddress *out, size_t capacity);
+size_t bear_file_count(const BearMeta *meta);
+// Path is UTF-8, not NUL-terminated. Valid until bear_meta_free.
+int32_t bear_file(const BearMeta *meta, size_t index, BearFile *out);
+// Downloads own their metadata. The caller may free meta after opening.
+// root is an absolute UTF-8 path. selected contains original file indices.
+BearDownload *bear_open(const BearMeta *meta, const char *root,
+                        const size_t *selected, size_t count);
+void bear_download_free(BearDownload *download);
+// address is a numeric IP and port. peer_id points to 20 bytes.
+int32_t bear_connect(BearDownload *download, const char *address, const uint8_t *peer_id);
+void bear_disconnect(BearDownload *download);
+// Blocking. Run on a worker thread. Stop calling when verified == total.
+// BEAR_NEED_PEER means the next piece is missing locally.
+int32_t bear_step(BearDownload *download, BearProgress *out);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

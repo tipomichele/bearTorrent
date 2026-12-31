@@ -1,0 +1,4 @@
+module BearEngine {
+    header "bear_engine.h"
+    export *
+}

@@ -137,10 +137,8 @@ struct LibraryView: View {
                 Spacer()
                 Label(Transfer.speed(library.transfers.reduce(0) { $0 + $1.downloadRate }), systemImage: "arrow.down")
                     .accessibilityLabel("Общая скорость скачивания")
-                #if !BEAR_NATIVE
                 Label(Transfer.speed(library.transfers.reduce(0) { $0 + $1.uploadRate }), systemImage: "arrow.up")
                     .accessibilityLabel("Общая скорость отдачи")
-                #endif
             }.font(.caption).monospacedDigit().foregroundStyle(.secondary)
                 .padding(.horizontal, 16).padding(.vertical, 7)
         }.background(.bar)

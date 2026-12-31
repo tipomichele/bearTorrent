@@ -353,3 +353,22 @@ unsafe extern "C" fn bear_dht(
     };
     write_addresses(&peers, out, capacity)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_torrents_never_contact_dht() {
+        let mut data = b"d4:infod6:lengthi1e4:name1:x12:piece lengthi1e6:pieces20:".to_vec();
+        data.extend_from_slice(&[0; 20]);
+        data.extend_from_slice(b"7:privatei1eee");
+        let meta = meta::parse(&data).unwrap();
+        assert!(meta.private);
+        let mut address = BearAddress { text: [0; 22] };
+        assert_eq!(
+            unsafe { bear_dht(&meta, [1; 20].as_ptr(), &mut address, 1) },
+            0
+        );
+    }
+}

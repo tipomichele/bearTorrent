@@ -24,11 +24,7 @@ extension Transfer {
 enum TransferFilter: String, CaseIterable {
     case all = "Все раздачи"
     case downloading = "Загружаются"
-    #if BEAR_NATIVE
-    case seeding = "Завершены"
-    #else
     case seeding = "Раздаются"
-    #endif
     case paused = "На паузе"
     case checking = "Проверяются"
     case failed = "С ошибкой"
@@ -98,11 +94,9 @@ struct TransferTable: View {
             TableColumn("Приём", value: \.downloadRate) { transfer in
                 Text(Transfer.speed(transfer.downloadRate)).monospacedDigit()
             }.width(min: 62, ideal: 78)
-            #if !BEAR_NATIVE
             TableColumn("Отдача", value: \.uploadRate) { transfer in
                 Text(Transfer.speed(transfer.uploadRate)).monospacedDigit()
             }.width(min: 62, ideal: 78)
-            #endif
         }
         .tableStyle(.inset(alternatesRowBackgrounds: false))
     }

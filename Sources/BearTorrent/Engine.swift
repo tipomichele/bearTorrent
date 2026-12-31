@@ -63,6 +63,7 @@ struct EngineError: LocalizedError {
     var errorDescription: String? { message }
 }
 
+#if !BEAR_NATIVE
 @MainActor
 final class Engine {
     private let helper: URL
@@ -233,3 +234,4 @@ final class Engine {
         return data
     }
 }
+#endif

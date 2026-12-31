@@ -55,13 +55,13 @@ struct LibraryView: View {
 
     private var playbackButton: some View {
         let state = library.selected?.stats.state
-        let paused = state == "paused"
+        let paused = state == "paused" || state == "error"
         let title = paused ? "Продолжить раздачу" : "Приостановить раздачу"
         return Button(title, systemImage: paused ? "play.fill" : "pause.fill") {
             guard let selected = library.selected else { return }
             switch selected.stats.state {
             case "live": library.perform(.pause, on: selected)
-            case "paused": library.perform(.resume, on: selected)
+            case "paused", "error": library.perform(.resume, on: selected)
             default: break
             }
         }
@@ -137,8 +137,10 @@ struct LibraryView: View {
                 Spacer()
                 Label(Transfer.speed(library.transfers.reduce(0) { $0 + $1.downloadRate }), systemImage: "arrow.down")
                     .accessibilityLabel("Общая скорость скачивания")
+                #if !BEAR_NATIVE
                 Label(Transfer.speed(library.transfers.reduce(0) { $0 + $1.uploadRate }), systemImage: "arrow.up")
                     .accessibilityLabel("Общая скорость отдачи")
+                #endif
             }.font(.caption).monospacedDigit().foregroundStyle(.secondary)
                 .padding(.horizontal, 16).padding(.vertical, 7)
         }.background(.bar)

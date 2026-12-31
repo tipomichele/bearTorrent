@@ -23,9 +23,13 @@ final class Library: ObservableObject {
     let engine: Engine
 
     init() {
+        #if BEAR_NATIVE
+        engine = Engine()
+        #else
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         engine = Engine(helper: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/rqbit"),
                         stateDirectory: support.appendingPathComponent("Bear Torrent/Session"))
+        #endif
     }
 
     private func matches(_ transfer: Transfer) -> Bool {
@@ -86,6 +90,9 @@ final class Library: ObservableObject {
     }
 
     func confirmRemoval(of transfer: Transfer) {
+        #if BEAR_NATIVE
+        perform(.removeKeepingFiles, on: transfer)
+        #else
         let alert = NSAlert()
         alert.messageText = "Удалить «\(transfer.name ?? transfer.infoHash)»?"
         alert.informativeText = "Можно оставить файлы в папке «\(transfer.outputFolder)» или удалить файлы этой раздачи с диска без возможности восстановления."
@@ -97,6 +104,7 @@ final class Library: ObservableObject {
         case .alertSecondButtonReturn: perform(.removeWithFiles, on: transfer)
         default: break
         }
+        #endif
     }
 
     func selectTorrent() {

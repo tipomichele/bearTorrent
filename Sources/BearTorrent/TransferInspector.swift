@@ -44,6 +44,7 @@ struct TransferInspector: View {
                     Button("Выбрать файлы…", systemImage: "checklist") { library.editFiles(of: transfer) }
                         .disabled(library.adding || transfer.stats.state == "initializing")
                 }
+                #if !BEAR_NATIVE
                 Divider()
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Лимит отдачи").font(.headline)
@@ -60,13 +61,16 @@ struct TransferInspector: View {
                         }
                     }
                 }
+                #endif
                 if let live = transfer.stats.live {
                     Divider()
                     VStack(spacing: 8) {
                         metric("Скачивание", Transfer.speed(live.downloadSpeed.mbps))
+                        #if !BEAR_NATIVE
                         metric("Отдача", Transfer.speed(live.uploadSpeed.mbps))
                         metric("Раздают", String(live.snapshot.peerStats.liveSeeders))
                         metric("Качают", String(live.snapshot.peerStats.leechers))
+                        #endif
                     }
                 }
                 Divider()

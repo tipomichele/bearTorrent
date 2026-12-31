@@ -4,6 +4,7 @@ extension Transfer {
     var title: String { name ?? infoHash }
     var status: (name: String, icon: String, color: Color) {
         switch stats.state {
+        case "complete": return ("Готово", "checkmark", .green)
         case "error": return ("Ошибка", "exclamationmark.triangle", .red)
         case "paused": return ("На паузе", "pause.fill", .orange)
         case "initializing": return ("Проверка файлов", "magnifyingglass", .secondary)
@@ -23,7 +24,11 @@ extension Transfer {
 enum TransferFilter: String, CaseIterable {
     case all = "Все раздачи"
     case downloading = "Загружаются"
+    #if BEAR_NATIVE
+    case seeding = "Завершены"
+    #else
     case seeding = "Раздаются"
+    #endif
     case paused = "На паузе"
     case checking = "Проверяются"
     case failed = "С ошибкой"
@@ -43,7 +48,7 @@ enum TransferFilter: String, CaseIterable {
         switch self {
         case .all: return true
         case .downloading: return transfer.stats.state == "live" && !transfer.stats.finished
-        case .seeding: return transfer.stats.state == "live" && transfer.stats.finished
+        case .seeding: return transfer.stats.state == "complete" || (transfer.stats.state == "live" && transfer.stats.finished)
         case .paused: return transfer.stats.state == "paused"
         case .checking: return transfer.stats.state == "initializing"
         case .failed: return transfer.stats.state == "error"
@@ -93,9 +98,11 @@ struct TransferTable: View {
             TableColumn("Приём", value: \.downloadRate) { transfer in
                 Text(Transfer.speed(transfer.downloadRate)).monospacedDigit()
             }.width(min: 62, ideal: 78)
+            #if !BEAR_NATIVE
             TableColumn("Отдача", value: \.uploadRate) { transfer in
                 Text(Transfer.speed(transfer.uploadRate)).monospacedDigit()
             }.width(min: 62, ideal: 78)
+            #endif
         }
         .tableStyle(.inset(alternatesRowBackgrounds: false))
     }

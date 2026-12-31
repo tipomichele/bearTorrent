@@ -20,6 +20,7 @@ typedef struct BearFile {
 typedef struct BearProgress {
     uint64_t verified;
     uint64_t total;
+    uint64_t received; // Payload bytes received over TCP, including boundary fragments.
 } BearProgress;
 
 enum {

@@ -6,6 +6,7 @@ use std::{collections::VecDeque, io, net::SocketAddr, path::Path};
 pub struct Progress {
     pub verified: u64,
     pub total: u64,
+    pub received: u64,
 }
 
 pub struct Download {
@@ -69,7 +70,11 @@ impl Download {
             meta,
             storage,
             pending,
-            progress: Progress { verified: 0, total },
+            progress: Progress {
+                verified: 0,
+                total,
+                received: 0,
+            },
             peer: None,
         })
     }
@@ -108,7 +113,10 @@ impl Download {
                     .as_mut()
                     .ok_or_else(|| io::Error::from(io::ErrorKind::NotConnected))?;
                 match peer.download(index) {
-                    Ok(data) => self.storage.write(index, &data)?,
+                    Ok(data) => {
+                        self.storage.write(index, &data)?;
+                        self.progress.received += data.len() as u64;
+                    }
                     Err(e) => {
                         if e.kind() != io::ErrorKind::NotFound {
                             self.disconnect();

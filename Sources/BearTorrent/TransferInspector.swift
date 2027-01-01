@@ -34,7 +34,10 @@ struct TransferInspector: View {
                     Button("Закрыть сведения", systemImage: "xmark.circle.fill") { library.selectedHash = nil }
                         .labelStyle(.iconOnly).buttonStyle(.borderless)
                 }
-                Text(transfer.title).font(.title3.bold()).textSelection(.enabled)
+                Text(transfer.title).font(.title3.bold())
+                    .lineLimit(3).truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .clipped().help(transfer.title).textSelection(.enabled)
                 Label(transfer.status.name, systemImage: transfer.status.icon)
                     .foregroundStyle(transfer.status.color)
                 if let detail = transfer.detail { Text(detail).foregroundStyle(.secondary) }

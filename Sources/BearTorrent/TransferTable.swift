@@ -68,7 +68,9 @@ struct TransferTable: View {
         Table(rows, selection: $library.selectedHash, sortOrder: $library.sortOrder) {
             TableColumn("Название", value: \.title) { transfer in
                 Text(transfer.title).fontWeight(.medium).lineLimit(1)
-                    .truncationMode(.middle).help(transfer.title)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .clipped().help(transfer.title)
             }.width(min: 130, ideal: 250)
             TableColumn("Размер", value: \.stats.totalBytes) { transfer in
                 Text(Transfer.bytes(transfer.stats.totalBytes)).monospacedDigit()

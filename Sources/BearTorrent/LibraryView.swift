@@ -2,25 +2,30 @@ import SwiftUI
 
 struct LibraryView: View {
     @ObservedObject var library: Library
+    @AppStorage("sidebarWidth") private var sidebarWidth = 232.0
+    @AppStorage("inspectorWidth") private var inspectorWidth = 288.0
 
     var body: some View {
         GeometryReader { geometry in
             let showsSidebar = geometry.size.width >= 1130
+            let hasInspector = library.selected != nil
+            let available = geometry.size.width - 580 - (showsSidebar ? 1 : 0) - (hasInspector ? 1 : 0)
+            let left = showsSidebar ? min(sidebarWidth, available - (hasInspector ? 260 : 0)) : 0
+            let right = hasInspector ? min(inspectorWidth, available - left) : 0
             HStack(spacing: 0) {
                 if showsSidebar {
-                    sidebar.frame(width: 176)
-                    Divider()
+                    sidebar.frame(width: left)
+                    PanelDivider(width: $sidebarWidth, range: 220...min(340, available - right), trailing: false)
                 }
                 VStack(alignment: .leading, spacing: 0) {
                     header(showsSidebar: showsSidebar)
                     Divider()
-                    transferList(compact: geometry.size.width - (showsSidebar ? 177 : 0)
-                                 - (library.selected == nil ? 0 : 273) < 680)
+                    transferList(compact: geometry.size.width - left - right < 682)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 if let selected = library.selected {
-                    Divider()
+                    PanelDivider(width: $inspectorWidth, range: 260...min(440, available - left), trailing: true)
                     TransferInspector(library: library, transfer: selected)
-                        .frame(width: 272)
+                        .frame(width: right)
                         .background(.bar)
                 }
             }
@@ -142,5 +147,44 @@ struct LibraryView: View {
             }.font(.caption).monospacedDigit().foregroundStyle(.secondary)
                 .padding(.horizontal, 16).padding(.vertical, 7)
         }.background(.bar)
+    }
+}
+
+private struct PanelDivider: View {
+    @Binding var width: Double
+    let range: ClosedRange<Double>
+    let trailing: Bool
+    @GestureState private var initialWidth: Double?
+
+    private var visibleWidth: Double { min(width, range.upperBound) }
+
+    private func resize(_ value: Double) {
+        width = min(max(range.lowerBound, value), range.upperBound)
+    }
+
+    var body: some View {
+        Divider()
+            .frame(width: 1)
+            .padding(.horizontal, 4)
+            .contentShape(Rectangle())
+            .onHover { hovering in
+                if hovering { NSCursor.resizeLeftRight.push() }
+                else { NSCursor.pop() }
+            }
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .updating($initialWidth) { _, start, _ in
+                    if start == nil { start = visibleWidth }
+                }
+                .onChanged { drag in
+                    let delta = trailing ? -drag.translation.width : drag.translation.width
+                    resize((initialWidth ?? visibleWidth) + delta)
+                })
+            .accessibilityLabel(trailing ? "Ширина панели сведений" : "Ширина панели фильтров")
+            .accessibilityValue(visibleWidth.formatted())
+            .accessibilityAdjustableAction { direction in
+                resize(visibleWidth + (direction == .increment ? 10 : -10))
+            }
+            .padding(.horizontal, -4)
+            .zIndex(1)
     }
 }

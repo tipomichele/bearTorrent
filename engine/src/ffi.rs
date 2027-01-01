@@ -2,6 +2,7 @@
 use crate::{
     download::{Download, Progress},
     meta::{self, Meta},
+    peer::Cancellation,
     upload::Seeder,
 };
 use std::{
@@ -18,6 +19,7 @@ const IO: i32 = 2;
 const NEED_PEER: i32 = 3;
 const UNAVAILABLE: i32 = 4;
 const NETWORK: i32 = 5;
+const CANCELLED: i32 = 6;
 
 #[repr(C)]
 struct BearFile {
@@ -104,6 +106,28 @@ unsafe extern "C" fn bear_download_free(download: *mut Download) {
 }
 
 #[no_mangle]
+unsafe extern "C" fn bear_download_cancel_handle(download: *const Download) -> *mut Cancellation {
+    match download.as_ref() {
+        Some(download) => Box::into_raw(Box::new(download.cancel_handle())),
+        None => ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn bear_cancel(handle: *const Cancellation) {
+    if let Some(handle) = handle.as_ref() {
+        handle.cancel();
+    }
+}
+
+#[no_mangle]
+unsafe extern "C" fn bear_cancel_free(handle: *mut Cancellation) {
+    if !handle.is_null() {
+        drop(Box::from_raw(handle));
+    }
+}
+
+#[no_mangle]
 unsafe extern "C" fn bear_connect(
     download: *mut Download,
     address: *const c_char,
@@ -124,6 +148,7 @@ unsafe extern "C" fn bear_connect(
     let id = slice::from_raw_parts(peer_id, 20).try_into().unwrap();
     match download.connect(address, id) {
         Ok(()) => OK,
+        Err(e) if e.kind() == io::ErrorKind::Interrupted => CANCELLED,
         Err(_) => NETWORK,
     }
 }
@@ -148,6 +173,7 @@ unsafe extern "C" fn bear_step(download: *mut Download, out: *mut Progress) -> i
     match result {
         Ok(_) => OK,
         Err(e) => match e.kind() {
+            io::ErrorKind::Interrupted => CANCELLED,
             io::ErrorKind::NotConnected => NEED_PEER,
             io::ErrorKind::NotFound => UNAVAILABLE,
             io::ErrorKind::UnexpectedEof
@@ -382,6 +408,7 @@ unsafe extern "C" fn bear_next_peer(
     }
     match download.next_peer(&peers, id) {
         Ok(()) => OK,
+        Err(e) if e.kind() == io::ErrorKind::Interrupted => CANCELLED,
         Err(e) if e.kind() == io::ErrorKind::NotConnected => NEED_PEER,
         Err(_) => NETWORK,
     }

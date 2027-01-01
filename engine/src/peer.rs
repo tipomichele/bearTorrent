@@ -2,6 +2,10 @@
 use crate::{meta::Meta, sha1};
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use std::time::{Duration, Instant};
 
 const PROTOCOL: &[u8] = b"\x13BitTorrent protocol";
@@ -10,27 +14,85 @@ const WINDOW: usize = 8;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const PIECE_TIMEOUT: Duration = Duration::from_secs(60);
+pub(crate) const CANCEL_POLL: Duration = Duration::from_millis(100);
+
+/// One token per download, shared by its active peer and all parallel probes.
+#[derive(Clone, Default)]
+pub struct Cancellation(Arc<AtomicBool>);
+
+impl Cancellation {
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn check(&self) -> io::Result<()> {
+        if self.0.load(Ordering::Acquire) {
+            return Err(ErrorKind::Interrupted.into());
+        }
+        Ok(())
+    }
+}
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(ErrorKind::InvalidData, message)
 }
 
-fn read_exact(stream: &mut TcpStream, mut buf: &mut [u8], deadline: Instant) -> io::Result<()> {
-    // A peer can keep a per-read timeout alive by trickling bytes.
+fn read_exact(
+    stream: &mut TcpStream,
+    mut buf: &mut [u8],
+    deadline: Instant,
+    cancel: &Cancellation,
+) -> io::Result<()> {
+    // Short socket waits let pause interrupt a stalled peer. Retain both the
+    // original inactivity timeout and the absolute deadline for trickle reads.
+    let mut idle_deadline = Instant::now() + IO_TIMEOUT;
     while !buf.is_empty() {
-        let remaining = deadline.saturating_duration_since(Instant::now());
+        cancel.check()?;
+        let remaining = deadline
+            .min(idle_deadline)
+            .saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return Err(io::Error::new(
-                ErrorKind::TimedOut,
-                "peer deadline exceeded",
-            ));
+            return Err(ErrorKind::TimedOut.into());
         }
-        stream.set_read_timeout(Some(remaining.min(IO_TIMEOUT)))?;
+        stream.set_read_timeout(Some(remaining.min(CANCEL_POLL)))?;
         match stream.read(buf) {
             Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
-            Ok(n) => buf = &mut buf[n..],
-            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-            Err(e) if e.kind() == ErrorKind::WouldBlock => return Err(ErrorKind::TimedOut.into()),
+            Ok(n) => {
+                buf = &mut buf[n..];
+                idle_deadline = Instant::now() + IO_TIMEOUT;
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::Interrupted | ErrorKind::TimedOut | ErrorKind::WouldBlock
+                ) =>
+            {
+                continue
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+fn send(stream: &mut TcpStream, mut data: &[u8], cancel: &Cancellation) -> io::Result<()> {
+    let deadline = Instant::now() + IO_TIMEOUT;
+    while !data.is_empty() {
+        cancel.check()?;
+        if Instant::now() >= deadline {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        match stream.write(data) {
+            Ok(0) => return Err(ErrorKind::WriteZero.into()),
+            Ok(n) => data = &data[n..],
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    ErrorKind::Interrupted | ErrorKind::TimedOut | ErrorKind::WouldBlock
+                ) =>
+            {
+                continue
+            }
             Err(e) => return Err(e),
         }
     }
@@ -43,6 +105,7 @@ fn number(bytes: &[u8]) -> u32 {
 
 pub struct Peer {
     stream: TcpStream,
+    cancel: Cancellation,
     hashes: Vec<[u8; 20]>,
     piece_length: u32,
     total: u64,
@@ -53,17 +116,28 @@ pub struct Peer {
 
 impl Peer {
     pub fn connect(addr: SocketAddr, meta: &Meta, peer_id: [u8; 20]) -> io::Result<Self> {
+        Self::connect_with_cancel(addr, meta, peer_id, Cancellation::default())
+    }
+
+    pub(crate) fn connect_with_cancel(
+        addr: SocketAddr,
+        meta: &Meta,
+        peer_id: [u8; 20],
+        cancel: Cancellation,
+    ) -> io::Result<Self> {
+        cancel.check()?;
         let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)?;
-        stream.set_write_timeout(Some(IO_TIMEOUT))?;
+        stream.set_write_timeout(Some(CANCEL_POLL))?;
         let mut handshake = [0; 68];
         handshake[..20].copy_from_slice(PROTOCOL);
         handshake[28..48].copy_from_slice(&meta.info_hash);
         handshake[48..].copy_from_slice(&peer_id);
-        stream.write_all(&handshake)?;
+        send(&mut stream, &handshake, &cancel)?;
         read_exact(
             &mut stream,
             &mut handshake,
             Instant::now() + CONNECT_TIMEOUT,
+            &cancel,
         )?;
         if &handshake[..20] != PROTOCOL || handshake[28..48] != meta.info_hash {
             return Err(invalid("peer handshake does not match torrent"));
@@ -71,9 +145,10 @@ impl Peer {
         if handshake[48..] == peer_id {
             return Err(invalid("connection to self"));
         }
-        stream.write_all(&[0, 0, 0, 1, 2])?; // interested
+        send(&mut stream, &[0, 0, 0, 1, 2], &cancel)?; // interested
         Ok(Self {
             stream,
+            cancel,
             hashes: meta.pieces.clone(),
             piece_length: meta.piece_length,
             total: meta.total,
@@ -89,18 +164,18 @@ impl Peer {
         message[5..9].copy_from_slice(&(index as u32).to_be_bytes());
         message[9..13].copy_from_slice(&(offset as u32).to_be_bytes());
         message[13..].copy_from_slice(&(length as u32).to_be_bytes());
-        self.stream.write_all(&message)
+        send(&mut self.stream, &message, &self.cancel)
     }
 
     fn read_message(&mut self, deadline: Instant, message: &mut Vec<u8>) -> io::Result<()> {
         let mut header = [0; 4];
-        read_exact(&mut self.stream, &mut header, deadline)?;
+        read_exact(&mut self.stream, &mut header, deadline, &self.cancel)?;
         let size = number(&header) as usize;
         if size > (BLOCK + 9).max(self.available.len() + 1) {
             return Err(invalid("oversized peer message"));
         }
         message.resize(size, 0);
-        read_exact(&mut self.stream, message, deadline)
+        read_exact(&mut self.stream, message, deadline, &self.cancel)
     }
 
     fn has_pending_messages(&self) -> io::Result<bool> {
@@ -243,6 +318,7 @@ impl Peer {
                 _ => return Err(invalid("unexpected peer message")),
             }
         }
+        self.cancel.check()?;
         if sha1::digest(&data) != hash {
             return Err(invalid("piece hash mismatch"));
         }

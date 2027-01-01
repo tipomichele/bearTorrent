@@ -75,6 +75,41 @@ def failing_peer(listener, stop, choke):
         stop.set()
 
 
+def test_pause(root):
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.settimeout(5)
+        peer = b"\x7f\0\0\1" + listener.getsockname()[1].to_bytes(2, "big")
+
+        class Tracker(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(encode({b"peers": peer}))
+
+        with HTTPServer(("127.0.0.1", 0), Tracker) as tracker:
+            url = f"http://127.0.0.1:{tracker.server_port}/announce".encode()
+            (root / "test.torrent").write_bytes(b"d8:announce" + encode(url) + b"4:info" + INFO + b"e")
+            (root / "output").mkdir()
+            server = Thread(target=tracker.serve_forever, daemon=True)
+            server.start()
+            try:
+                with subprocess.Popen([CLIENT, root, "cancel"]) as proc, listener.accept()[0] as conn:
+                    conn.settimeout(3)
+                    stream = conn.makefile("rb")
+                    hello = stream.read(68)
+                    conn.sendall(hello[:48] + b"X" * 20)
+                    assert stream.read(5) == b"\0\0\0\1\2"
+                    conn.sendall(b"\0\0\0\2\5\xc0\0\0\0\1\1")
+                    assert stream.read(17)[4] == 6
+                    (root / "stalled").touch()
+                    assert proc.wait(timeout=3) == 0
+                assert not (root / "output/sample/keep").exists()
+            finally:
+                tracker.shutdown()
+
+
 def run(root, use_udp):
     with socket.socket() as listener, socket.socket() as stalled, socket.socket() as choking:
         listener.bind(("127.0.0.1", 0))
@@ -139,6 +174,8 @@ def run(root, use_udp):
             try:
                 subprocess.run([CLIENT, root, "add"], timeout=15, check=True)
                 assert stop.is_set()
+                # The restored client must use the recovery record, not restart the download.
+                next((root / "session").glob("*.json")).write_text("{")
                 announced.clear()
                 before = len(requests)
                 with subprocess.Popen([CLIENT, root, "restore"]) as proc:
@@ -160,6 +197,8 @@ def run(root, use_udp):
 
 
 if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as folder:
+        test_pause(Path(folder))
     for use_udp in (False, True):
         with tempfile.TemporaryDirectory() as folder:
             run(Path(folder), use_udp)

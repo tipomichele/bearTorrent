@@ -22,6 +22,21 @@ struct NativeEngineTest {
         defer { engine.stop() }
         let folder = root.appendingPathComponent("output")
         switch CommandLine.arguments[2] {
+        case "cancel":
+            let (data, contents) = try await engine.preview(file: root.appendingPathComponent("test.torrent"))
+            try await engine.add(data: data, folder: folder, onlyFiles: [1])
+            let marker = root.appendingPathComponent("stalled").path
+            for _ in 0..<100 {
+                if FileManager.default.fileExists(atPath: marker) { break }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            precondition(FileManager.default.fileExists(atPath: marker))
+            let start = ContinuousClock.now
+            try await engine.perform(.pause, on: contents.infoHash)
+            precondition(start.duration(to: .now) < .seconds(1))
+            let transfers = try await engine.transfers()
+            precondition(transfers.first?.stats.state == "paused")
+            precondition(transfers.first?.stats.progressBytes == 0)
         case "add":
             let (data, contents) = try await engine.preview(file: root.appendingPathComponent("test.torrent"))
             precondition(contents.files.count == 2)

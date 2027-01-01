@@ -13,6 +13,15 @@ private final class NativeSeeder: @unchecked Sendable {
     func limit(_ kib: Int) { bear_seed_limit(handle, UInt64(kib) * 1024) }
 }
 
+// Rust's cancellation token has independent ownership and can be signalled
+// concurrently with a blocking read. The download itself stays on its worker.
+private final class NativeCancellation: @unchecked Sendable {
+    private let token: OpaquePointer
+    init(_ token: OpaquePointer) { self.token = token }
+    deinit { bear_cancel_free(token) }
+    func cancel() { bear_cancel(token) }
+}
+
 private final class NativeTorrent {
     let handle: OpaquePointer
     let contents: TorrentContents
@@ -82,9 +91,41 @@ private final class NativeTorrent {
         }
         var downloadOpen = true
         defer { if downloadOpen { bear_download_free(task) } }
+        guard let token = bear_download_cancel_handle(task) else {
+            throw EngineError("Не удалось запустить загрузку.")
+        }
+        let cancellation = NativeCancellation(token)
+        let id = Array("-BR0100-".utf8) + Array(UUID().uuidString.utf8.prefix(12))
         let port = bear_listen(task)
         guard port != 0 else { throw EngineError("Не удалось открыть порт для отдачи.") }
-        let id = Array("-BR0100-".utf8) + Array(UUID().uuidString.utf8.prefix(12))
+        let current = try await withTaskCancellationHandler {
+            try await fetch(task, id: id, port: port, checkingFinished: checkingFinished,
+                            status: status, progress: progress)
+        } onCancel: {
+            cancellation.cancel()
+        }
+        try Task.checkCancellation()
+        guard current.total > 0 else { await ready(nil); return }
+        guard let handle = bear_seed(task, id, UInt64(record.limit) * 1024) else {
+            throw EngineError("Файлы скачаны, но запустить отдачу не удалось.")
+        }
+        let seed = NativeSeeder(handle)
+        bear_download_free(task)
+        downloadOpen = false
+        await ready(seed)
+        // Keep the listening port registered for the lifetime of the seed.
+        while !Task.isCancelled {
+            let stats = BearAnnounce(downloaded: current.received, uploaded: seed.uploaded,
+                                     left: bear_total(self.handle) - current.checked, port: port)
+            _ = try await announce(id: id, stats: stats)
+            try await Task.sleep(for: .seconds(1800))
+        }
+    }
+
+    private func fetch(_ task: OpaquePointer, id: [UInt8], port: UInt16,
+                       checkingFinished: @escaping @Sendable () async -> Void,
+                       status: @escaping @Sendable (String?) async -> Void,
+                       progress: @escaping @Sendable (BearProgress) async -> Void) async throws -> BearProgress {
         var announced = false
         var found = Set<Data>()
         var candidates: [BearAddress] = []
@@ -94,6 +135,7 @@ private final class NativeTorrent {
         while true {
             try Task.checkCancellation()
             let result = bear_step(task, &current)
+            if result == BEAR_CANCELLED { throw CancellationError() }
             if result == BEAR_OK {
                 if current.verified == current.total || lastUpdate.duration(to: .now) >= .milliseconds(250) {
                     await progress(current)
@@ -121,6 +163,7 @@ private final class NativeTorrent {
                 }
                 let connection = bear_next_peer(task, candidates, candidates.count, id)
                 candidates.removeAll()
+                if connection == BEAR_CANCELLED { throw CancellationError() }
                 if connection == BEAR_OK {
                     await status(current.received == 0 ? "Ожидание первого блока" : "Ожидание следующего блока")
                     break
@@ -140,21 +183,7 @@ private final class NativeTorrent {
         }
         try Task.checkCancellation()
         if !announced { await checkingFinished() }
-        guard current.total > 0 else { await ready(nil); return }
-        guard let handle = bear_seed(task, id, UInt64(record.limit) * 1024) else {
-            throw EngineError("Файлы скачаны, но запустить отдачу не удалось.")
-        }
-        let seed = NativeSeeder(handle)
-        bear_download_free(task)
-        downloadOpen = false
-        await ready(seed)
-        // Keep the listening port registered for the lifetime of the seed.
-        while !Task.isCancelled {
-            let stats = BearAnnounce(downloaded: current.received, uploaded: seed.uploaded,
-                                     left: bear_total(self.handle) - current.checked, port: port)
-            _ = try await announce(id: id, stats: stats)
-            try await Task.sleep(for: .seconds(1800))
-        }
+        return current
     }
 }
 
@@ -196,7 +225,7 @@ final class Engine {
                 uploadTime = now
                 live = .init(snapshot: .init(peerStats: .init(live: seed.peers, liveSeeders: 0)),
                              downloadSpeed: .init(mbps: 0), uploadSpeed: .init(mbps: speed))
-            } else if state == "live" && received > 0 {
+            } else if state == "live" && received > 0 && detail == nil {
                 live = .init(snapshot: .init(peerStats: .init(live: 1, liveSeeders: 1)),
                              downloadSpeed: .init(mbps: Date().timeIntervalSince(lastUpdate) > 2 ? 0 : rate),
                              uploadSpeed: .init(mbps: 0))
@@ -224,13 +253,16 @@ final class Engine {
     func start() async throws {
         guard jobs.isEmpty else { return }
         let saved = try await Task.detached { [session] in
-            try session.load().compactMap { hash, record -> (NativeSession.Record, TorrentContents)? in
+            var parsed: [String: TorrentContents] = [:]
+            let records = try session.load { hash, record in
                 guard let torrent = try? NativeTorrent(data: record.data, selection: record.selected),
                       hash == torrent.contents.infoHash, !record.selected.isEmpty,
                       record.selected == torrent.contents.selectable.filter({ torrent.contents.files[$0].included })
-                else { return nil }
-                return (record, torrent.contents)
+                else { return false }
+                parsed[hash] = torrent.contents
+                return true
             }
+            return records.compactMap { hash, record in parsed[hash].map { (record, $0) } }
         }.value
         // Verify one restored download at a time. Once it needs a peer, let
         // the next torrent check its local files while this one uses the network.
@@ -256,6 +288,7 @@ final class Engine {
 
     private func checked(_ hash: String) {
         if checkingHash == hash {
+            if let job = jobs[hash], job.state == "initializing" { job.state = "live" }
             checkingHash = nil
             restoreNext()
         }
@@ -305,7 +338,7 @@ final class Engine {
         let record = job.record
         let hash = job.contents.infoHash
         let restoring = job.state == "initializing"
-        job.state = "live"
+        if !restoring { job.state = "live" }
         job.task = Task.detached { [weak self] in
             do {
                 let torrent = try NativeTorrent(data: record.data, selection: record.selected)
@@ -326,7 +359,12 @@ final class Engine {
     }
 
     private func setDetail(_ hash: String, _ text: String?) {
-        jobs[hash]?.detail = text
+        guard let job = jobs[hash] else { return }
+        job.detail = text
+        if text != nil {
+            job.rate = 0
+            job.lastUpdate = Date()
+        }
     }
 
     private func update(_ hash: String, progress: BearProgress) {
@@ -392,6 +430,7 @@ final class Engine {
         let contents = try await Task.detached { [data = job.record.data] in
             try NativeTorrent(data: data, selection: indices).contents
         }.value
+        guard jobs[hash] === job else { throw EngineError("Раздача удалена.") }
         guard !indices.isEmpty, indices == contents.selectable.filter({ contents.files[$0].included })
         else { throw EngineError("Проверьте выбор файлов.") }
         var record = job.record

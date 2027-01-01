@@ -9,6 +9,7 @@ extern "C" {
 
 typedef struct BearMeta BearMeta;
 typedef struct BearDownload BearDownload;
+typedef struct BearCancel BearCancel;
 typedef struct BearSeeder BearSeeder;
 
 typedef struct BearFile {
@@ -31,7 +32,8 @@ enum {
     BEAR_IO = 2,
     BEAR_NEED_PEER = 3,
     BEAR_UNAVAILABLE = 4,
-    BEAR_NETWORK = 5
+    BEAR_NETWORK = 5,
+    BEAR_CANCELLED = 6
 };
 
 // Each handle belongs to one caller. Serialize access, including destruction.
@@ -60,6 +62,12 @@ int32_t bear_file(const BearMeta *meta, size_t index, BearFile *out);
 BearDownload *bear_open(const BearMeta *meta, const char *root,
                         const size_t *selected, size_t count);
 void bear_download_free(BearDownload *download);
+// Acquire before starting the worker. The handle outlives the download and
+// bear_cancel may run concurrently with peer calls. Cancellation is one-shot.
+// Free the handle only after all calls to bear_cancel have returned.
+BearCancel *bear_download_cancel_handle(const BearDownload *download);
+void bear_cancel(const BearCancel *handle);
+void bear_cancel_free(BearCancel *handle);
 // Reserve the port before announcing. After the last piece, transfer the
 // listener to a seeder. The seeder owns its storage and outlives the download.
 uint16_t bear_listen(BearDownload *download);

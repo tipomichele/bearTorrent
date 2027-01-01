@@ -203,7 +203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct BearTorrentApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     var body: some Scene {
-        Window("Bear Torrent", id: "library") {
+        Window("bearTorrent", id: "library") {
             LibraryView(library: delegate.library)
         }.defaultSize(width: 1240, height: 650)
     }

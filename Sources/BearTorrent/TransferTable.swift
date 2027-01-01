@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 extension Transfer {
@@ -71,10 +72,10 @@ struct TransferTable: View {
                     .truncationMode(.middle)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .clipped().help(transfer.title)
-            }.width(min: 130, ideal: 250)
+            }.width(min: 130, ideal: 350)
             TableColumn("Размер", value: \.stats.totalBytes) { transfer in
                 Text(Transfer.bytes(transfer.stats.totalBytes)).monospacedDigit()
-            }.width(min: 60, ideal: 76)
+            }.width(min: 60, ideal: 86, max: 112).alignment(.trailing)
             TableColumn("Прогресс", value: \.stats.fraction) { transfer in
                 HStack(spacing: 5) {
                     ProgressView(value: transfer.stats.fraction)
@@ -84,7 +85,7 @@ struct TransferTable: View {
                     Text(transfer.stats.fraction, format: .percent.precision(.fractionLength(0...1)))
                         .font(.caption).monospacedDigit().fixedSize()
                 }
-            }.width(min: 78, ideal: 96)
+            }.width(min: 78, ideal: 130, max: 200)
             TableColumn("Статус", value: \.statusName) { transfer in
                 HStack(spacing: 5) {
                     Image(systemName: transfer.status.icon)
@@ -96,11 +97,39 @@ struct TransferTable: View {
             }.width(min: compact ? 48 : 100, ideal: compact ? 50 : 125, max: compact ? 54 : 150)
             TableColumn("Приём", value: \.downloadRate) { transfer in
                 Text(Transfer.speed(transfer.downloadRate)).monospacedDigit()
-            }.width(min: 62, ideal: 78)
+            }.width(min: 62, ideal: 90, max: 125).alignment(.trailing)
             TableColumn("Отдача", value: \.uploadRate) { transfer in
                 Text(Transfer.speed(transfer.uploadRate)).monospacedDigit()
-            }.width(min: 62, ideal: 78)
+            }.width(min: 62, ideal: 90, max: 125).alignment(.trailing)
         }
-        .tableStyle(.inset(alternatesRowBackgrounds: false))
+        .tableStyle(.bordered(alternatesRowBackgrounds: true))
+        .background(TableGrid())
+    }
+}
+
+// SwiftUI's bordered style draws row stripes. Enable the native cell grid on
+// the transfer table only, leaving the single-column sidebar untouched.
+private struct TableGrid: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSView { GridView() }
+    func updateNSView(_ view: NSView, context: Context) {}
+
+    private final class GridView: NSView {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard window != nil else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let root = self?.window?.contentView else { return }
+                self?.configure(in: root)
+            }
+        }
+
+        private func configure(in view: NSView) {
+            if let table = view as? NSTableView, table.numberOfColumns == 6 {
+                table.gridStyleMask = [.solidVerticalGridLineMask, .solidHorizontalGridLineMask]
+                table.gridColor = .separatorColor
+                return
+            }
+            for child in view.subviews { configure(in: child) }
+        }
     }
 }

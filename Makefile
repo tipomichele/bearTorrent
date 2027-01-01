@@ -5,9 +5,12 @@ build:
 run: build
 	open ".build/Bear Torrent.app"
 
-.PHONY: native test-engine
+.PHONY: native dmg test-engine
 native:
 	@bash scripts/build-native.sh
+
+dmg: native
+	@bash scripts/build-dmg.sh
 
 test-engine:
 	@bash scripts/engine-cargo.sh test --locked --offline

@@ -41,16 +41,14 @@ private final class NativeTorrent {
 
     deinit { bear_meta_free(handle) }
 
-    private func addresses(_ query: (UnsafeMutablePointer<BearAddress>, Int) -> Int) -> [String] {
+    private func addresses(_ query: (UnsafeMutablePointer<BearAddress>, Int) -> Int) -> [BearAddress] {
         var addresses = [BearAddress](repeating: BearAddress(), count: 40)
         let capacity = addresses.count
         let count = query(&addresses, capacity)
-        return addresses.prefix(count).map { address in
-            withUnsafeBytes(of: address.text) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) }
-        }
+        return Array(addresses.prefix(count))
     }
 
-    private func announce(id: [UInt8], stats: BearAnnounce) async throws -> [String] {
+    private func announce(id: [UInt8], stats: BearAnnounce) async throws -> [BearAddress] {
         let session = URLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
         for index in 0..<bear_tracker_count(handle) {
@@ -75,6 +73,7 @@ private final class NativeTorrent {
 
     func download(record: NativeSession.Record,
                   checkingFinished: @escaping @Sendable () async -> Void,
+                  status: @escaping @Sendable (String?) async -> Void,
                   progress: @escaping @Sendable (BearProgress) async -> Void,
                   ready: @escaping @Sendable (NativeSeeder?) async -> Void) async throws {
         let indices = record.selected
@@ -86,7 +85,9 @@ private final class NativeTorrent {
         let port = bear_listen(task)
         guard port != 0 else { throw EngineError("Не удалось открыть порт для отдачи.") }
         let id = Array("-BR0100-".utf8) + Array(UUID().uuidString.utf8.prefix(12))
-        var candidates: [String]?
+        var announced = false
+        var found = Set<Data>()
+        var candidates: [BearAddress] = []
         var triedDHT = false
         var current = BearProgress()
         var lastUpdate = ContinuousClock.now
@@ -102,27 +103,43 @@ private final class NativeTorrent {
                 continue
             }
             if result == BEAR_IO { throw EngineError("Не удалось записать файл. Проверьте свободное место и права доступа.") }
-            if candidates == nil {
+            if !announced {
                 await checkingFinished()
+                announced = true
+                await status("Поиск пиров через трекеры")
                 let stats = BearAnnounce(downloaded: current.received, uploaded: 0,
                                          left: bear_total(handle) - current.checked, port: port)
                 candidates = try await announce(id: id, stats: stats)
             }
-            var connected = false
-            while !connected {
+            while true {
                 try Task.checkCancellation()
-                if let address = candidates?.popLast() {
-                    connected = bear_connect(task, address, id) == BEAR_OK
-                } else if !triedDHT {
-                    triedDHT = true
-                    candidates = addresses { bear_dht(handle, id, $0, $1) }
-                } else {
-                    throw EngineError("Нет доступных пиров. Нажмите «Продолжить», чтобы повторить поиск.")
+                if !candidates.isEmpty {
+                    candidates = candidates.filter { address in
+                        found.insert(withUnsafeBytes(of: address.text) { Data($0) }).inserted
+                    }
+                    await status("Подключение к пирам · адресов \(found.count)")
                 }
+                let connection = bear_next_peer(task, candidates, candidates.count, id)
+                candidates.removeAll()
+                if connection == BEAR_OK {
+                    await status(current.received == 0 ? "Ожидание первого блока" : "Ожидание следующего блока")
+                    break
+                }
+                if connection == BEAR_NETWORK { continue }
+                if connection == BEAR_NEED_PEER && !triedDHT {
+                    triedDHT = true
+                    await status("Поиск пиров через DHT")
+                    candidates = addresses { bear_dht(handle, id, $0, $1) }
+                    continue
+                }
+                let reason = found.isEmpty
+                    ? "Не удалось найти пиры."
+                    : "Проверено адресов — \(found.count). Ни один пир не передал нужный блок."
+                throw EngineError(reason + " Нажмите «Продолжить», чтобы повторить поиск.")
             }
         }
         try Task.checkCancellation()
-        if candidates == nil { await checkingFinished() }
+        if !announced { await checkingFinished() }
         guard current.total > 0 else { await ready(nil); return }
         guard let handle = bear_seed(task, id, UInt64(record.limit) * 1024) else {
             throw EngineError("Файлы скачаны, но запустить отдачу не удалось.")
@@ -150,6 +167,7 @@ final class Engine {
         let id: Int
         var state = "live"
         var error: String?
+        var detail: String?
         var verified: Int64 = 0
         var received: UInt64 = 0
         var lastUpdate = Date()
@@ -183,11 +201,13 @@ final class Engine {
                              downloadSpeed: .init(mbps: Date().timeIntervalSince(lastUpdate) > 2 ? 0 : rate),
                              uploadSpeed: .init(mbps: 0))
             } else { live = nil }
-            return Transfer(sessionID: id, name: contents.name, infoHash: contents.infoHash, outputFolder: record.folder.path,
+            var transfer = Transfer(sessionID: id, name: contents.name, infoHash: contents.infoHash, outputFolder: record.folder.path,
                      stats: .init(state: state, error: error,
                                   finished: state == "complete" || seed != nil || (state == "paused" && verified == total),
                                   uploadLimitBps: record.limit == 0 ? nil : record.limit * 1024,
                                   progressBytes: verified, totalBytes: total, live: live))
+            transfer.detail = state == "live" ? detail : nil
+            return transfer
         }
     }
 
@@ -278,6 +298,7 @@ final class Engine {
 
     private func run(_ job: Job) {
         job.error = nil
+        job.detail = nil
         job.received = 0
         job.rate = 0
         job.lastUpdate = Date()
@@ -290,6 +311,8 @@ final class Engine {
                 let torrent = try NativeTorrent(data: record.data, selection: record.selected)
                 try await torrent.download(record: record) { [weak self] in
                     if restoring { await self?.checked(hash) }
+                } status: { [weak self] text in
+                    await self?.setDetail(hash, text)
                 } progress: { [weak self] progress in
                     await self?.update(hash, progress: progress)
                 } ready: { [weak self] seed in
@@ -302,6 +325,10 @@ final class Engine {
         }
     }
 
+    private func setDetail(_ hash: String, _ text: String?) {
+        jobs[hash]?.detail = text
+    }
+
     private func update(_ hash: String, progress: BearProgress) {
         guard let job = jobs[hash] else { return }
         let elapsed = Date().timeIntervalSince(job.lastUpdate)
@@ -309,6 +336,7 @@ final class Engine {
         job.lastUpdate = Date()
         job.verified = Int64(progress.verified)
         job.received = progress.received
+        job.detail = nil
     }
 
     private func startSeed(_ hash: String, seed: NativeSeeder?) {

@@ -75,6 +75,10 @@ size_t bear_dht(const BearMeta *meta, const uint8_t *node_id, BearAddress *out, 
 uint64_t bear_total(const BearMeta *meta);
 // address is a numeric IP and port. peer_id points to 20 bytes.
 int32_t bear_connect(BearDownload *download, const char *address, const uint8_t *peer_id);
+// Queue up to 40 addresses. Pass count=0 to keep trying the remaining peers.
+// BEAR_NETWORK means one probe failed. BEAR_NEED_PEER means the queue is empty.
+int32_t bear_next_peer(BearDownload *download, const BearAddress *addresses, size_t count,
+                       const uint8_t *peer_id);
 void bear_disconnect(BearDownload *download);
 // Blocking. Run on a worker thread. Stop calling when verified == total.
 // BEAR_NEED_PEER means the next piece is missing locally.

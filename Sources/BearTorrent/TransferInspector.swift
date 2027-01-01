@@ -37,6 +37,7 @@ struct TransferInspector: View {
                 Text(transfer.title).font(.title3.bold()).textSelection(.enabled)
                 Label(transfer.status.name, systemImage: transfer.status.icon)
                     .foregroundStyle(transfer.status.color)
+                if let detail = transfer.detail { Text(detail).foregroundStyle(.secondary) }
                 if let error = transfer.stats.error { Text(error).foregroundStyle(.red).textSelection(.enabled) }
                 VStack(alignment: .leading, spacing: 8) {
                     metric("Скачано", Transfer.bytes(transfer.stats.progressBytes))

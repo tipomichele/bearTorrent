@@ -4,6 +4,7 @@ use std::{
     io,
     net::{SocketAddr, TcpListener},
     path::{Path, PathBuf},
+    sync::{mpsc, Arc},
 };
 
 #[repr(C)]
@@ -16,11 +17,15 @@ pub struct Progress {
 }
 
 pub struct Download {
-    meta: Meta,
+    meta: Arc<Meta>,
     storage: Storage,
     pending: VecDeque<(usize, u64)>,
     progress: Progress,
     peer: Option<Peer>,
+    candidates: VecDeque<SocketAddr>,
+    connections: mpsc::Receiver<io::Result<Peer>>,
+    sender: mpsc::Sender<io::Result<Peer>>,
+    connecting: usize,
     listener: Option<TcpListener>,
     root: PathBuf,
     selected: Vec<usize>,
@@ -75,8 +80,9 @@ impl Download {
             offset = end;
         }
         let storage = Storage::open(root, &meta, selected)?;
+        let (sender, connections) = mpsc::channel();
         Ok(Self {
-            meta,
+            meta: Arc::new(meta),
             storage,
             pending,
             progress: Progress {
@@ -86,6 +92,10 @@ impl Download {
                 checked: 0,
             },
             peer: None,
+            candidates: VecDeque::new(),
+            connections,
+            sender,
+            connecting: 0,
             listener: None,
             root: root.to_owned(),
             selected: selected.to_vec(),
@@ -124,8 +134,46 @@ impl Download {
         Ok(())
     }
 
+    /// Probe up to four addresses concurrently. Consume one result per call
+    /// so the host can cancel between probes. Keep other results for later.
+    pub fn next_peer(&mut self, addresses: &[SocketAddr], id: [u8; 20]) -> io::Result<()> {
+        let index = self.pending.front().ok_or(io::ErrorKind::InvalidInput)?.0;
+        self.peer = None;
+        self.candidates.extend(addresses);
+        while self.connecting < 4 {
+            let Some(address) = self.candidates.pop_front() else {
+                break;
+            };
+            let meta = Arc::clone(&self.meta);
+            let tx = self.sender.clone();
+            std::thread::Builder::new()
+                .name("bear-peer".into())
+                .spawn(move || {
+                    let result = Peer::connect(address, &meta, id).and_then(|mut peer| {
+                        peer.wait_ready(index)?;
+                        Ok(peer)
+                    });
+                    let _ = tx.send(result);
+                })?;
+            self.connecting += 1;
+        }
+        if self.connecting == 0 {
+            return Err(io::ErrorKind::NotConnected.into());
+        }
+        let result = self
+            .connections
+            .recv()
+            .map_err(|_| io::ErrorKind::ConnectionAborted)?;
+        self.connecting -= 1;
+        self.peer = Some(result.map_err(|e| io::Error::new(io::ErrorKind::ConnectionAborted, e))?);
+        Ok(())
+    }
+
     pub fn disconnect(&mut self) {
         self.peer = None;
+        self.candidates.clear();
+        (self.sender, self.connections) = mpsc::channel();
+        self.connecting = 0;
     }
 
     /// Verify or fetch one piece. Call off the UI thread. The host can pause
@@ -155,9 +203,13 @@ impl Download {
                     }
                     Err(e) => {
                         if e.kind() != io::ErrorKind::NotFound {
-                            self.disconnect();
+                            self.peer = None;
                         }
-                        return Err(e);
+                        return Err(if e.kind() == io::ErrorKind::NotFound {
+                            e
+                        } else {
+                            io::Error::new(io::ErrorKind::ConnectionAborted, e)
+                        });
                     }
                 }
             }

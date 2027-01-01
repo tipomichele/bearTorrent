@@ -10,6 +10,7 @@ struct Transfer: Decodable, Identifiable {
     let infoHash: String
     let outputFolder: String
     let stats: Stats
+    var detail: String? = nil
 
     struct Stats: Decodable {
         let state: String

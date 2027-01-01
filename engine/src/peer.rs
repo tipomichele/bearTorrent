@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 const PROTOCOL: &[u8] = b"\x13BitTorrent protocol";
 const BLOCK: usize = 16 * 1024;
 const WINDOW: usize = 8;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const PIECE_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -52,14 +53,18 @@ pub struct Peer {
 
 impl Peer {
     pub fn connect(addr: SocketAddr, meta: &Meta, peer_id: [u8; 20]) -> io::Result<Self> {
-        let mut stream = TcpStream::connect_timeout(&addr, IO_TIMEOUT)?;
+        let mut stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)?;
         stream.set_write_timeout(Some(IO_TIMEOUT))?;
         let mut handshake = [0; 68];
         handshake[..20].copy_from_slice(PROTOCOL);
         handshake[28..48].copy_from_slice(&meta.info_hash);
         handshake[48..].copy_from_slice(&peer_id);
         stream.write_all(&handshake)?;
-        read_exact(&mut stream, &mut handshake, Instant::now() + IO_TIMEOUT)?;
+        read_exact(
+            &mut stream,
+            &mut handshake,
+            Instant::now() + CONNECT_TIMEOUT,
+        )?;
         if &handshake[..20] != PROTOCOL || handshake[28..48] != meta.info_hash {
             return Err(invalid("peer handshake does not match torrent"));
         }
@@ -124,6 +129,52 @@ impl Peer {
         Ok(())
     }
 
+    // A TCP handshake alone does not mean the peer is willing to send data.
+    pub(crate) fn wait_ready(&mut self, index: usize) -> io::Result<()> {
+        if index >= self.hashes.len() {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        let deadline = Instant::now() + IO_TIMEOUT;
+        let mut message = Vec::new();
+        loop {
+            let available = self.available[index / 8] & (0x80 >> (index % 8)) != 0;
+            if available && !self.choked {
+                return Ok(());
+            }
+            if !available
+                && (self.received_bitfield || !self.choked)
+                && !self.has_pending_messages()?
+            {
+                return Err(ErrorKind::NotFound.into());
+            }
+            self.read_message(deadline, &mut message)?;
+            if !self.control(&message)? {
+                return Err(invalid("unexpected piece before request"));
+            }
+        }
+    }
+
+    fn control(&mut self, message: &[u8]) -> io::Result<bool> {
+        match message {
+            [] | [2] | [3] => {}
+            [0] => self.choked = true,
+            [1] => self.choked = false,
+            [4, piece @ ..] if piece.len() == 4 => {
+                let id = number(piece) as usize;
+                if id >= self.hashes.len() {
+                    return Err(invalid("invalid have index"));
+                }
+                self.available[id / 8] |= 0x80 >> (id % 8);
+            }
+            [5, bits @ ..] => self.bitfield(bits)?,
+            // Some clients send an extension handshake even with no extensions negotiated.
+            [20, 0, ..] => {}
+            [7, ..] => return Ok(false),
+            _ => return Err(invalid("unexpected peer message")),
+        }
+        Ok(true)
+    }
+
     /// Download and verify one piece. Reconnect after errors other than NotFound.
     pub fn download(&mut self, index: usize) -> io::Result<Vec<u8>> {
         let hash = *self.hashes.get(index).ok_or(ErrorKind::InvalidInput)?;
@@ -162,19 +213,16 @@ impl Peer {
             }
 
             self.read_message(deadline, &mut message)?;
+            if message == [0] && pending != 0 {
+                return Err(io::Error::new(
+                    ErrorKind::ConnectionAborted,
+                    "choked during download",
+                ));
+            }
+            if self.control(&message)? {
+                continue;
+            }
             match message.as_slice() {
-                [] | [2] | [3] => {} // keepalive or remote interest
-                [0] if pending != 0 => return Err(io::Error::other("choked during download")),
-                [0] => self.choked = true,
-                [1] => self.choked = false,
-                [4, piece @ ..] if piece.len() == 4 => {
-                    let id = number(piece) as usize;
-                    if id >= self.hashes.len() {
-                        return Err(invalid("invalid have index"));
-                    }
-                    self.available[id / 8] |= 0x80 >> (id % 8);
-                }
-                [5, bits @ ..] => self.bitfield(bits)?,
                 [7, payload @ ..] if payload.len() >= 8 => {
                     let offset = number(&payload[4..8]) as usize;
                     let block = offset / BLOCK;

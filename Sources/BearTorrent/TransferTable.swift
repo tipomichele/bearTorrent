@@ -3,6 +3,7 @@ import SwiftUI
 extension Transfer {
     var title: String { name ?? infoHash }
     var status: (name: String, icon: String, color: Color) {
+        if detail != nil { return ("Поиск пиров", "magnifyingglass", .secondary) }
         switch stats.state {
         case "complete": return ("Готово", "checkmark", .green)
         case "error": return ("Ошибка", "exclamationmark.triangle", .red)

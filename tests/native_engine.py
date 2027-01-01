@@ -59,12 +59,35 @@ def receive(port):
         assert time.monotonic() - start >= 0.35, "restored upload limit not enforced"
 
 
+def failing_peer(listener, stop, choke):
+    with listener.accept()[0] as conn:
+        conn.settimeout(5)
+        stream = conn.makefile("rb")
+        hello = stream.read(68)
+        if not choke:
+            stop.wait(8)
+            return
+        conn.sendall(hello[:48] + b"F" * 20)
+        assert stream.read(5) == b"\0\0\0\1\2"
+        conn.sendall(b"\0\0\0\2\5\xc0\0\0\0\1\1")
+        assert stream.read(17)[4] == 6
+        conn.sendall(b"\0\0\0\1\0")
+        stop.set()
+
+
 def run(root, use_udp):
-    with socket.socket() as listener:
+    with socket.socket() as listener, socket.socket() as stalled, socket.socket() as choking:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         listener.settimeout(12)
         peer = b"\x7f\0\0\1" + listener.getsockname()[1].to_bytes(2, "big")
+        stop = Event()
+        for server_socket, choke in [(stalled, False), (choking, True)]:
+            server_socket.bind(("127.0.0.1", 0))
+            server_socket.listen()
+            server_socket.settimeout(12)
+            peer = b"\x7f\0\0\1" + server_socket.getsockname()[1].to_bytes(2, "big") + peer
+            Thread(target=failing_peer, args=(server_socket, stop, choke), daemon=True).start()
         requests = []
         announced = Event()
 
@@ -106,11 +129,16 @@ def run(root, use_udp):
             output = root / "output"
             output.mkdir()
             server = Thread(target=tracker.serve_forever, daemon=True)
-            seeder = Thread(target=seed, args=(listener,), daemon=True)
+            def delayed_seed():
+                assert stop.wait(5), "failed to try a second peer while the first was stalled"
+                seed(listener)
+
+            seeder = Thread(target=delayed_seed, daemon=True)
             server.start()
             seeder.start()
             try:
                 subprocess.run([CLIENT, root, "add"], timeout=15, check=True)
+                assert stop.is_set()
                 announced.clear()
                 before = len(requests)
                 with subprocess.Popen([CLIENT, root, "restore"]) as proc:

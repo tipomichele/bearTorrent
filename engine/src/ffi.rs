@@ -354,6 +354,39 @@ unsafe extern "C" fn bear_dht(
     write_addresses(&peers, out, capacity)
 }
 
+#[no_mangle]
+unsafe extern "C" fn bear_next_peer(
+    download: *mut Download,
+    addresses: *const BearAddress,
+    count: usize,
+    peer_id: *const u8,
+) -> i32 {
+    let Some(download) = download.as_mut() else {
+        return INVALID;
+    };
+    if peer_id.is_null() || count > 40 || (count > 0 && addresses.is_null()) {
+        return INVALID;
+    }
+    let id = slice::from_raw_parts(peer_id, 20).try_into().unwrap();
+    let mut peers = Vec::with_capacity(count);
+    for index in 0..count {
+        let text = &(*addresses.add(index)).text;
+        let bytes = slice::from_raw_parts(text.as_ptr().cast::<u8>(), text.len());
+        let Ok(address) = CStr::from_bytes_until_nul(bytes) else {
+            return INVALID;
+        };
+        let Some(peer) = address.to_str().ok().and_then(|s| s.parse().ok()) else {
+            return INVALID;
+        };
+        peers.push(peer);
+    }
+    match download.next_peer(&peers, id) {
+        Ok(()) => OK,
+        Err(e) if e.kind() == io::ErrorKind::NotConnected => NEED_PEER,
+        Err(_) => NETWORK,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -71,44 +71,80 @@ struct TransferTable: View {
                 Text(transfer.title).fontWeight(.medium).lineLimit(1)
                     .truncationMode(.middle)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .clipped().help(transfer.title)
-            }.width(min: 130, ideal: 350)
+                    .padding(.vertical, 5)
+                    .help(transfer.title)
+                    .background(TableGrid())
+            }.width(min: 100, ideal: 350)
             TableColumn("Размер", value: \.stats.totalBytes) { transfer in
-                Text(Transfer.bytes(transfer.stats.totalBytes)).monospacedDigit()
-            }.width(min: 60, ideal: 86, max: 112).alignment(.trailing)
+                amount(Transfer.bytes(transfer.stats.totalBytes))
+            }.width(min: 66, ideal: 84, max: 96).alignment(.trailing)
             TableColumn("Прогресс", value: \.stats.fraction) { transfer in
-                HStack(spacing: 5) {
-                    ProgressView(value: transfer.stats.fraction)
-                        .progressViewStyle(.linear).controlSize(.small)
-                        .tint(transfer.id == library.selectedHash ? .primary : transfer.status.color)
-                        .accessibilityHidden(true)
-                    Text(transfer.stats.fraction, format: .percent.precision(.fractionLength(0...1)))
-                        .font(.caption).monospacedDigit().fixedSize()
-                }
-            }.width(min: 78, ideal: 130, max: 200)
+                TransferProgress(transfer: transfer, selected: transfer.id == library.selectedHash)
+            }.width(min: 68, ideal: 120, max: 146)
             TableColumn("Статус", value: \.statusName) { transfer in
-                HStack(spacing: 5) {
-                    Image(systemName: transfer.status.icon)
-                        .foregroundStyle(transfer.id == library.selectedHash ? Color.primary : transfer.status.color)
-                    if !compact { Text(transfer.status.name).lineLimit(1) }
+                let status = transfer.status
+                let selected = transfer.id == library.selectedHash
+                ViewThatFits(in: .horizontal) {
+                    Label {
+                        Text(status.name)
+                    } icon: {
+                        Image(systemName: status.icon)
+                            .foregroundStyle(selected ? Color.primary : status.color)
+                    }
+                    Text(status.name)
+                    Text(status.name == "Проверка файлов" ? "Проверка" : status.name)
+                        .font(.caption)
+                    Image(systemName: status.icon)
+                        .foregroundStyle(selected ? Color.primary : status.color)
                 }
-                .accessibilityElement(children: .ignore).accessibilityLabel(transfer.status.name)
-                .help(transfer.status.name)
-            }.width(min: compact ? 48 : 100, ideal: compact ? 50 : 125, max: compact ? 54 : 150)
+                .lineLimit(1)
+                .accessibilityElement(children: .ignore).accessibilityLabel(status.name)
+                .help(transfer.detail ?? transfer.stats.error ?? status.name)
+            }.width(min: 72, ideal: compact ? 78 : 140, max: 150)
             TableColumn("Приём", value: \.downloadRate) { transfer in
-                Text(Transfer.speed(transfer.downloadRate)).monospacedDigit()
-            }.width(min: 62, ideal: 90, max: 125).alignment(.trailing)
+                amount(Transfer.speed(transfer.downloadRate))
+            }.width(min: 78, ideal: 90, max: 104).alignment(.trailing)
             TableColumn("Отдача", value: \.uploadRate) { transfer in
-                Text(Transfer.speed(transfer.uploadRate)).monospacedDigit()
-            }.width(min: 62, ideal: 90, max: 125).alignment(.trailing)
+                amount(Transfer.speed(transfer.uploadRate))
+            }.width(min: 78, ideal: 90, max: 104).alignment(.trailing)
         }
         .tableStyle(.bordered(alternatesRowBackgrounds: true))
-        .background(TableGrid())
+    }
+
+    private func amount(_ value: String) -> some View {
+        Text(value).monospacedDigit().lineLimit(1)
+            .minimumScaleFactor(0.82)
+            .help(value)
     }
 }
 
-// SwiftUI's bordered style draws row stripes. Enable the native cell grid on
-// the transfer table only, leaving the single-column sidebar untouched.
+private struct TransferProgress: View {
+    let transfer: Transfer
+    let selected: Bool
+
+    var body: some View {
+        let fraction = transfer.stats.fraction
+        HStack(spacing: 5) {
+            GeometryReader { size in
+                Capsule().fill(selected ? Color.primary.opacity(0.25) : Color.secondary.opacity(0.16))
+                    .overlay(alignment: .leading) {
+                        Capsule().fill(selected ? Color.primary : transfer.status.color)
+                            .frame(width: size.size.width * fraction)
+                    }
+            }
+            .frame(height: 6)
+            .accessibilityHidden(true)
+            Text(fraction, format: .percent.precision(.fractionLength(0...1)))
+                .font(.caption).monospacedDigit().fixedSize()
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Прогресс загрузки")
+        .accessibilityValue(Text(fraction, format: .percent.precision(.fractionLength(0...1))))
+    }
+}
+
+// Configure the table hosting this cell. A recreated table gets its grid back
+// without a window-wide search or relying on a particular column count.
 private struct TableGrid: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView { GridView() }
     func updateNSView(_ view: NSView, context: Context) {}
@@ -117,19 +153,18 @@ private struct TableGrid: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard window != nil else { return }
-            DispatchQueue.main.async { [weak self] in
-                guard let root = self?.window?.contentView else { return }
-                self?.configure(in: root)
+            var parent = superview
+            while let view = parent {
+                if let table = view as? NSTableView {
+                    let grid: NSTableView.GridLineStyle = [.solidVerticalGridLineMask, .solidHorizontalGridLineMask]
+                    if table.gridStyleMask != grid {
+                        table.gridStyleMask = grid
+                        table.gridColor = .separatorColor
+                    }
+                    return
+                }
+                parent = view.superview
             }
-        }
-
-        private func configure(in view: NSView) {
-            if let table = view as? NSTableView, table.numberOfColumns == 6 {
-                table.gridStyleMask = [.solidVerticalGridLineMask, .solidHorizontalGridLineMask]
-                table.gridColor = .separatorColor
-                return
-            }
-            for child in view.subviews { configure(in: child) }
         }
     }
 }

@@ -10,8 +10,8 @@ struct LibraryView: View {
             let showsSidebar = geometry.size.width >= 1130
             let hasInspector = library.selected != nil
             let available = geometry.size.width - 580 - (showsSidebar ? 1 : 0) - (hasInspector ? 1 : 0)
-            let left = showsSidebar ? min(sidebarWidth, available - (hasInspector ? 260 : 0)) : 0
-            let right = hasInspector ? min(inspectorWidth, available - left) : 0
+            let left = showsSidebar ? min(max(sidebarWidth, 220), 340, available - (hasInspector ? 260 : 0)) : 0
+            let right = hasInspector ? min(max(inspectorWidth, 260), 440, available - left) : 0
             HStack(spacing: 0) {
                 if showsSidebar {
                     sidebar.frame(width: left)
@@ -92,8 +92,16 @@ struct LibraryView: View {
     }
 
     private func header(showsSidebar: Bool) -> some View {
-        HStack {
+        HStack(spacing: 10) {
             Text(showsSidebar ? library.filter.rawValue : "Раздачи").font(.title2.bold())
+            if !library.transfers.isEmpty {
+                let count = library.visibleTransfers.count
+                Text(count.formatted()).font(.subheadline.weight(.medium)).monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 7).padding(.vertical, 2)
+                    .background(.quaternary, in: Capsule())
+                    .accessibilityLabel("В списке раздач: \(count)")
+            }
             Spacer()
             if !showsSidebar {
                 Picker("Состояние", selection: $library.filter) {
@@ -141,8 +149,10 @@ struct LibraryView: View {
                 }
                 Spacer()
                 Label(Transfer.speed(library.transfers.reduce(0) { $0 + $1.downloadRate }), systemImage: "arrow.down")
+                    .help("Суммарная скорость скачивания")
                     .accessibilityLabel("Общая скорость скачивания")
                 Label(Transfer.speed(library.transfers.reduce(0) { $0 + $1.uploadRate }), systemImage: "arrow.up")
+                    .help("Суммарная скорость отдачи")
                     .accessibilityLabel("Общая скорость отдачи")
             }.font(.caption).monospacedDigit().foregroundStyle(.secondary)
                 .padding(.horizontal, 16).padding(.vertical, 7)

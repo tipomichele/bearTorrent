@@ -90,11 +90,14 @@ final class Library: ObservableObject {
     }
 
     func confirmRemoval(of transfer: Transfer) {
-        #if BEAR_NATIVE
-        perform(.removeKeepingFiles, on: transfer)
-        #else
         let alert = NSAlert()
         alert.messageText = "Удалить «\(transfer.name ?? transfer.infoHash)»?"
+        #if BEAR_NATIVE
+        alert.informativeText = "Файлы останутся в папке загрузки."
+        alert.addButton(withTitle: "Удалить из списка").hasDestructiveAction = true
+        alert.addButton(withTitle: "Отмена").keyEquivalent = "\u{1b}"
+        if alert.runModal() == .alertFirstButtonReturn { perform(.removeKeepingFiles, on: transfer) }
+        #else
         alert.informativeText = "Можно оставить файлы в папке «\(transfer.outputFolder)» или удалить файлы этой раздачи с диска без возможности восстановления."
         alert.addButton(withTitle: "Оставить файлы")
         alert.addButton(withTitle: "Удалить с файлами").hasDestructiveAction = true
@@ -172,6 +175,8 @@ final class Library: ObservableObject {
             do {
                 try await selection.save(to: engine)
                 fileSelection = nil
+                do { try await refresh() }
+                catch { actionError = error.localizedDescription }
             } catch { selection.error = error.localizedDescription }
         }
     }
